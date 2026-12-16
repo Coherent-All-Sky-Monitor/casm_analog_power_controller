@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>CASM Main Server</title>
+    <title>CASM Analog Power Control</title>
     <style>
         * {
             margin: 0;
@@ -36,12 +36,6 @@
 
         header h1 {
             font-size: 2.5em;
-            margin-bottom: 5px;
-        }
-
-        .subtitle {
-            font-size: 1.1em;
-            opacity: 0.9;
         }
 
         .content {
@@ -235,8 +229,7 @@
 <body>
     <div class="container">
         <header>
-            <h1>CASM Main Server Control</h1>
-            <p class="subtitle">Multi-Pi Switch Control & Monitoring</p>
+            <h1>CASM Analog Power Control</h1>
         </header>
 
         <div class="content">
@@ -254,7 +247,7 @@
             </div>
 
             <div class="wiring-note">
-                <strong>Buttons show power, not relay state.</strong> Click a switch to change it.
+                <strong>Button color shows power, not relay state.</strong> Click to toggle power on and off.
                 <ul>
                     <li>SNAPs are wired normally closed: relay on = power off. Default is Power On.</li>
                     <li>The megapack is wired normally open: relay on = power on. Default is Power Off.</li>
@@ -436,8 +429,8 @@
         let piStatus = {};
 
         function chassisSubtitle(num) {
-            const pi = Object.keys(piStatus).find(id => (piStatus[id].chassis || []).includes(num));
-            return `<div class="chassis-pi">Controlled by: ${pi || 'Unknown'}</div>`;
+            const pi = Object.values(piStatus).find(p => (p.chassis || []).includes(num));
+            return `<div class="chassis-pi">Controlled by: ${pi ? `Raspberry Pi at ${pi.ip_address}` : 'Unknown'}</div>`;
         }
 
         function updateHeader() {

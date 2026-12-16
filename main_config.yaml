@@ -4,7 +4,7 @@
 
 raspberry_pis:
   pi_1:
-    ip_address: "192.168.1.2"
+    ip_address: "192.168.120.192"
     port: 5001
     chassis: [1, 2]
     description: "Pi 1 - Chassis 1 & 2"
@@ -43,7 +43,7 @@ raspberry_pis:
       CH2K: {hat: 0, relay: 8, type: snap, wiring: normally_closed}  # SNAP 11
   
   pi_2:
-    ip_address: "192.168.1.3"
+    ip_address: "192.168.120.193"
     port: 5001
     chassis: [3, 4]
     description: "Pi 2 - Chassis 3 & 4"
