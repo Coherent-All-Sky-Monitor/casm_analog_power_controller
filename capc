@@ -123,7 +123,7 @@ def control_by_switch_name(switch_name: str, state: int, direct: bool = False, p
         if response.ok:
             result = response.json()
             state_text = "ON" if state == 1 else "OFF"
-            print(f"✓ Switch {switch_name} turned {state_text} via {server_name}")
+            print(f"✓ Switch {switch_name} relay turned {state_text} via {server_name}")
             return True
         else:
             error = response.json().get("error", "Unknown error")
@@ -212,7 +212,7 @@ def get_switch_status(switch_name: str, direct: bool = False, pi_ip: Optional[st
         if response.ok:
             data = response.json()
             state_text = "ON" if data.get("state") == 1 else "OFF"
-            print(f"Switch {switch_name}: {state_text}")
+            print(f"Switch {switch_name}: relay {state_text}")
             print(f"  Source: {server_name}")
             if "pi" in data:
                 print(f"  Controlled by: {data['pi']}")
@@ -243,7 +243,7 @@ def list_all_switches(direct: bool = False, pi_ip: Optional[str] = None) -> None
             data = response.json()
             switches = data.get("switches", {})
             
-            print(f"Available Switches (from {server_name}):\n")
+            print(f"Relay States (from {server_name}):\n")
             
             # Group by chassis
             chassis_groups = {}
@@ -257,7 +257,7 @@ def list_all_switches(direct: bool = False, pi_ip: Optional[str] = None) -> None
             for chassis_num in sorted(chassis_groups.keys()):
                 print(f"  Chassis {chassis_num}:")
                 for name, state in sorted(chassis_groups[chassis_num]):
-                    state_text = "ON" if state == 1 else "OFF"
+                    state_text = {1: "ON", 0: "OFF"}.get(state, "UNKNOWN")
                     print(f"    {name}: {state_text}")
                 print()
         else:
@@ -272,10 +272,14 @@ def main():
         description="CAPC - CASM Analog Power Controller CLI",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
+ON and OFF mean relay state, not power:
+  SNAPs (CH1A etc.) are normally closed:  --on cuts power, --off gives power
+  Megapacks (CH1-CH4) are normally open:  --on gives power, --off cuts power
+
 Examples:
   # Control by switch name (via main server)
-  capc -n CH1A --on          # Turn CH1A ON
-  capc -n CH2 --off          # Turn CH2 OFF
+  capc -n CH1A --on          # Turn CH1A relay ON (cuts its power)
+  capc -n CH2 --off          # Turn CH2 relay OFF (cuts megapack power)
   capc -n CH1A               # Get status of CH1A
   
   # Control by HAT/relay number (via main server)
@@ -283,7 +287,7 @@ Examples:
   capc -s 2 -r 3 --off       # Turn HAT 2, Relay 3 OFF
   
   # Direct Pi control (add -d flag)
-  capc -n CH1A --on -d       # Turn CH1A ON via Pi directly
+  capc -n CH1A --on -d       # Turn CH1A relay ON via Pi directly
   capc -s 1 -r 7 --on -d     # Turn HAT 1 Relay 7 ON via Pi directly
   capc -n CH1A -d -p 192.168.1.2  # Specify Pi IP
   
@@ -316,8 +320,8 @@ The curl equivalents:
     
     # State control
     state_group = parser.add_mutually_exclusive_group()
-    state_group.add_argument("--on", action="store_true", help="Turn switch ON")
-    state_group.add_argument("--off", action="store_true", help="Turn switch OFF")
+    state_group.add_argument("--on", action="store_true", help="Turn relay ON (SNAP: cuts power, megapack: gives power)")
+    state_group.add_argument("--off", action="store_true", help="Turn relay OFF (SNAP: gives power, megapack: cuts power)")
     
     # Server selection
     parser.add_argument("-d", "--direct", action="store_true", 
@@ -341,8 +345,7 @@ The curl equivalents:
                 print(f"Raspberry Pis: {len(data.get('raspberry_pis', {}))}\n")
                 
                 for pi_id, pi_data in data.get("raspberry_pis", {}).items():
-                    status_icon = "🟢" if pi_data.get("status") == "online" else "🔴"
-                    print(f"  {status_icon} {pi_id}:")
+                    print(f"  {pi_id}:")
                     print(f"     IP: {pi_data.get('ip_address')}")
                     print(f"     Status: {pi_data.get('status')}")
                     print(f"     Chassis: {pi_data.get('chassis', [])}")

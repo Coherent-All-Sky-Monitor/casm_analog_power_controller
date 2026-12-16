@@ -449,6 +449,8 @@ request_timeout: 5
 - **HAT numbers** are 0-based (0, 1, 2 for 3 HATs)
 - **Relay numbers** are 1-based (1-8)
 - **Switch mapping is NOT sequential** - must match physical wiring
+- **`type`** is `megapack` or `snap`, and **`wiring`** is `normally_open` or `normally_closed`. For example: `CH1A: {hat: 0, relay: 1, type: snap, wiring: normally_closed}`. If omitted, names without a letter are treated as normally open megapacks and the rest as normally closed SNAPs.
+
 ---
 
 ## Usage
@@ -459,7 +461,19 @@ Open browser:
 - Main server: `http://<main-server-ip>:5000`
 - Individual Pi: `http://<pi-ip>:5001`
 
-Click switches to toggle on/off.
+Buttons show **power**, not relay state. Green is Power On, red is Power Off, and gray is Unknown (the Pi or relay could not be read).
+
+| Switch | Wiring | Relay off (default) | Relay on |
+|--------|--------|---------------------|----------|
+| SNAPs (`CH1A` etc.) | Normally closed | Power On | Power Off |
+| Megapack (`CH1`-`CH4`) | Normally open | Power Off | Power On |
+
+- Click a switch to change its power.
+- **Turn On All SNAPs** and **Turn Off All SNAPs** apply to one chassis and never change its megapack.
+- A SNAP only receives power while its chassis megapack is also on.
+- The API and `capc` use **relay state**: `capc -n CH1A --on` turns the relay on, which cuts CH1A's power.
+
+After changing the main server page, rebuild it with `docker compose up -d --build`.
 
 ### Using the `capc` CLI Tool
 
@@ -487,9 +501,9 @@ sudo chmod +x /usr/local/bin/capc
 **Common Commands:**
 ```bash
 # Control switches by name (RECOMMENDED)
-capc -n CH1 --on                # Turn chassis 1 ON (via main server)
-capc -n CH1A --off              # Turn BACboard CH1A OFF
-capc -n CH2 --on -d             # Turn chassis 2 ON (Pi direct)
+capc -n CH1 --on                # Megapack 1 relay ON = power on (via main server)
+capc -n CH1A --off              # SNAP CH1A relay OFF = power on
+capc -n CH2 --on -d             # Megapack 2 relay ON = power on (Pi direct)
 
 # Control by hardware location (HAT/relay)
 capc -s 1 -r 7 --on             # HAT 1, Relay 7 ON (via main server)

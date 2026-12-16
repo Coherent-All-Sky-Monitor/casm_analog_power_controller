@@ -142,6 +142,31 @@ PI_ID = CONFIG['pi_id']
 
 
 
+def get_switch_info(switch_name, position):
+    """
+    Get a switch's type and wiring from its main_config.yaml entry.
+
+    wiring says how relay state relates to power:
+        normally_closed: relay off = power on (SNAPs)
+        normally_open:   relay off = power off (megapack)
+
+    Entries without these fields fall back to the naming convention:
+    no letter (CH1) is a megapack, a letter (CH1A) is a SNAP.
+    """
+    is_megapack = switch_name[-1].isdigit()
+    switch_type = position.get('type', 'megapack' if is_megapack else 'snap')
+    wiring = position.get('wiring', 'normally_open' if switch_type == 'megapack' else 'normally_closed')
+
+    if switch_type not in ('megapack', 'snap') or wiring not in ('normally_open', 'normally_closed'):
+        raise ValueError(
+            f"\nERROR: Invalid type or wiring for '{switch_name}' in main_config.yaml\n"
+            f"type must be megapack or snap, wiring must be normally_open or normally_closed\n"
+            f"Got: {position}"
+        )
+
+    return {'type': switch_type, 'wiring': wiring}
+
+
 class SwitchMapper:
     """
     Maps switch names to relay HAT positions using YAML configuration.
@@ -167,6 +192,7 @@ class SwitchMapper:
         """
         self._switch_to_relay = {}
         self._relay_to_switch = {}
+        self._switch_info = {}  # switch_name -> {type, wiring}
         self._build_mapping_from_yaml(switch_mapping_config)
     
     def _build_mapping_from_yaml(self, switch_mapping_config):
@@ -211,6 +237,7 @@ class SwitchMapper:
             # Relay numbers are 1-based
             self._switch_to_relay[switch_name_upper] = (hat, relay)
             self._relay_to_switch[(hat, relay)] = switch_name_upper
+            self._switch_info[switch_name_upper] = get_switch_info(switch_name_upper, position)
         
         print(f"Loaded {len(self._switch_to_relay)} switch mappings from YAML config")
     
@@ -246,6 +273,10 @@ class SwitchMapper:
     def get_all_switches(self):
         """Get sorted list of all valid switch names"""
         return sorted(self._switch_to_relay.keys())
+    
+    def get_all_switch_info(self):
+        """Get type and wiring for every switch, keyed by switch name"""
+        return self._switch_info
     
     def is_valid_switch(self, switch_name):
         """Check if a switch name is valid"""
@@ -588,7 +619,12 @@ def create_app():
     
     @app.route('/api/switch/list', methods=['GET'])
     def list_all_switches():
-        """Get a list of all valid switch names and their current states"""
+        """
+        Get all switch names with their current relay states.
+        
+        States are relay states (1 = relay on), not power. A state is null if
+        the relay could not be read. switch_info gives each switch's wiring.
+        """
         switches = {}
         
         for switch_name in switch_mapper.get_all_switches():
@@ -599,9 +635,13 @@ def create_app():
                     state = relay.get(hat, relay_num)
                     switches[switch_name] = state  # Just return the state (0 or 1)
                 except Exception as e:
-                    switches[switch_name] = 0  # Default to OFF on error
+                    # Unknown, not 0: a SNAP with its relay off has power
+                    switches[switch_name] = None
         
-        return jsonify({"switches": switches})
+        return jsonify({
+            "switches": switches,
+            "switch_info": switch_mapper.get_all_switch_info()
+        })
     
     @app.route('/api/switch/chassis/<int:chassis_num>', methods=['GET'])
     def get_chassis_switches(chassis_num):

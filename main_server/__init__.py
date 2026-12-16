@@ -103,6 +103,31 @@ def log_status_check(pi_id, status, chassis_list=None, error_msg=None, response_
     conn.close()
 
 
+def get_switch_info(switch_name, position):
+    """
+    Get a switch's type and wiring from its main_config.yaml entry.
+
+    wiring says how relay state relates to power:
+        normally_closed: relay off = power on (SNAPs)
+        normally_open:   relay off = power off (megapack)
+
+    Entries without these fields fall back to the naming convention:
+    no letter (CH1) is a megapack, a letter (CH1A) is a SNAP.
+    """
+    is_megapack = switch_name[-1].isdigit()
+    switch_type = position.get('type', 'megapack' if is_megapack else 'snap')
+    wiring = position.get('wiring', 'normally_open' if switch_type == 'megapack' else 'normally_closed')
+
+    if switch_type not in ('megapack', 'snap') or wiring not in ('normally_open', 'normally_closed'):
+        raise ValueError(
+            f"\nERROR: Invalid type or wiring for '{switch_name}' in main_config.yaml\n"
+            f"type must be megapack or snap, wiring must be normally_open or normally_closed\n"
+            f"Got: {position}"
+        )
+
+    return {'type': switch_type, 'wiring': wiring}
+
+
 class PiRouter:
     """Routes switch requests to the appropriate Raspberry Pi with relay mappings"""
     
@@ -121,6 +146,7 @@ class PiRouter:
         self.switch_to_pi = {}  # switch_name -> pi_url
         self.switch_to_relay = {}  # switch_name -> {pi_url, hat, relay}
         self.chassis_to_pi = {}  # chassis_num -> pi_info
+        self.switch_info = {}  # switch_name -> {type, wiring}
         
         for pi_id, pi_data in self.pi_config.items():
             ip = pi_data.get('ip_address')
@@ -147,6 +173,7 @@ class PiRouter:
                     'hat': relay_pos.get('hat'),
                     'relay': relay_pos.get('relay')
                 }
+                self.switch_info[switch_name.upper()] = get_switch_info(switch_name.upper(), relay_pos)
     
     def get_relay_info(self, switch_name):
         """
@@ -548,7 +575,9 @@ def create_app():
                     'error': response.get('error', 'Unknown error')
                 })
         
-        result = {'switches': all_switches}
+        # switch_info covers every configured switch, so the page can show
+        # switches on an unreachable Pi as unknown instead of hiding them
+        result = {'switches': all_switches, 'switch_info': router.switch_info}
         if errors:
             result['errors'] = errors
         

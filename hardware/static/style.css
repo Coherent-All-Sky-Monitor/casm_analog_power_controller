@@ -22,7 +22,7 @@ body {
 
 header {
     text-align: center;
-    margin-bottom: 3rem;
+    margin-bottom: 1.5rem;
 }
 
 h1 {
@@ -37,169 +37,100 @@ h1 {
     margin-bottom: 1.5rem;
 }
 
-.header-controls {
-    display: flex;
-    gap: 1rem;
-    justify-content: center;
-    margin-bottom: 1rem;
-}
-
-.reset-btn, .on-btn {
+.switch-btn {
+    padding: 12px;
+    border: 2px solid transparent;
+    border-radius: 8px;
     color: white;
-    border: none;
-    padding: 0.75rem 1.5rem;
-    border-radius: 6px;
-    font-size: 1rem;
     cursor: pointer;
-    transition: background 0.3s;
+    text-align: center;
+    font-weight: bold;
+    font-size: 1em;
 }
 
-.reset-btn {
-    background: #e74c3c;
-}
+.switch-btn:hover:enabled { filter: brightness(1.1); }
+.switch-btn:disabled { cursor: not-allowed; opacity: 0.7; }
+.switch-btn.on { background: #1e7e34; }
+.switch-btn.off { background: #c82333; }
+.switch-btn.unknown { background: #6c757d; }
 
-.reset-btn:hover {
-    background: #c0392b;
-}
+.switch-power { margin-top: 4px; font-size: 0.9em; }
+.switch-relay { margin-top: 2px; font-size: 0.75em; font-weight: normal; }
 
-.on-btn {
-    background: #2ecc71;
-}
-
-.on-btn:hover {
-    background: #27ae60;
-}
-
-.health-status {
-    margin-top: 1rem;
-    padding: 0.75rem;
+.wiring-note {
+    background: #eef3fb;
+    border-left: 4px solid #2a5298;
     border-radius: 6px;
-    min-height: 20px;
-    font-size: 0.9rem;
+    padding: 15px 20px;
+    margin-bottom: 15px;
+    color: #333;
+    line-height: 1.5;
+    text-align: left;
 }
 
-.health-status .connected {
-    color: #27ae60;
-    font-weight: bold;
-}
+.wiring-note ul { margin: 8px 0 0 20px; }
 
-.health-status .disconnected {
-    color: #e74c3c;
-    font-weight: bold;
-}
-
-.health-status .success {
-    color: #27ae60;
-    font-weight: bold;
-}
-
-.health-status .error {
-    color: #e74c3c;
-    font-weight: bold;
-}
-
-.stack-error {
-    color: #e74c3c;
-    padding: 1rem;
-    background: #fadbd8;
-    border-radius: 6px;
+#status-message {
+    min-height: 24px;
+    margin-bottom: 15px;
     text-align: center;
     font-weight: bold;
 }
 
-#relay-grid {
+#status-message.success { color: #1e7e34; }
+#status-message.error { color: #c82333; }
+
+.chassis-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 450px), 1fr));
     gap: 2rem;
     margin-bottom: 3rem;
 }
 
-.stack {
+.chassis-card {
     background: #f8f9fa;
-    border-radius: 8px;
+    border: 3px solid #d5dbe3;
+    border-radius: 12px;
     padding: 1.5rem;
-    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.1);
 }
 
-.stack h3 {
-    color: #444;
-    margin-bottom: 1rem;
-    font-size: 1.3rem;
+.chassis-title {
+    font-size: 1.6rem;
+    font-weight: bold;
     text-align: center;
+    margin-bottom: 1rem;
 }
 
-.relay-container {
+.switch-section { margin-bottom: 1.25rem; }
+.switch-section h3 { color: #333; margin-bottom: 0.75rem; }
+
+.switch-grid {
     display: grid;
-    grid-template-columns: repeat(4, 1fr);
+    grid-template-columns: repeat(auto-fill, minmax(110px, 1fr));
     gap: 0.75rem;
 }
 
-.relay {
-    padding: 1rem;
-    border: 2px solid #ddd;
-    border-radius: 6px;
-    font-size: 0.9rem;
+.master-controls {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 1rem;
+    padding-top: 1.25rem;
+    border-top: 2px solid #e9ecef;
+}
+
+.master-btn {
+    padding: 0.75rem 1.5rem;
+    border: none;
+    border-radius: 8px;
+    color: white;
+    font-size: 1rem;
     font-weight: bold;
     cursor: pointer;
-    transition: all 0.3s;
-    text-align: center;
 }
 
-.relay.off {
-    background: #ecf0f1;
-    color: #7f8c8d;
-    border-color: #bdc3c7;
-}
-
-.relay.off:hover {
-    background: #d5dbdb;
-}
-
-.relay.on {
-    background: #2ecc71;
-    color: white;
-    border-color: #27ae60;
-    box-shadow: 0 0 15px rgba(46, 204, 113, 0.5);
-}
-
-.relay.on:hover {
-    background: #27ae60;
-}
-
-/* Chassis-specific styles */
-.chassis-section {
-    background: linear-gradient(135deg, #f093fb 0%, #f5576c 100%);
-}
-
-.chassis-section h3 {
-    color: white;
-}
-
-.relay.chassis {
-    font-size: 1.1rem;
-    padding: 1.5rem;
-    font-weight: bold;
-}
-
-.relay.chassis.on {
-    background: #e74c3c;
-    border-color: #c0392b;
-    box-shadow: 0 0 20px rgba(231, 76, 60, 0.6);
-}
-
-.relay.chassis.off {
-    background: #ecf0f1;
-    color: #7f8c8d;
-}
-
-/* BACboard-specific styles */
-.bacboard-section {
-    background: linear-gradient(135deg, #a8edea 0%, #fed6e3 100%);
-}
-
-.relay.bacboard {
-    font-size: 0.85rem;
-}
+.master-btn.on { background: #1e7e34; }
+.master-btn.off { background: #c82333; }
 
 /* API Examples Section */
 .api-examples {
@@ -253,14 +184,6 @@ h1 {
 
     h1 {
         font-size: 1.8rem;
-    }
-
-    #relay-grid {
-        grid-template-columns: 1fr;
-    }
-
-    .relay-container {
-        grid-template-columns: repeat(4, 1fr);
     }
 
     .api-examples {

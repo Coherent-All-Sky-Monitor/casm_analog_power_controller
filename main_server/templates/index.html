@@ -139,38 +139,47 @@
         }
 
         .switch-btn {
-            padding: 15px;
-            border: 2px solid #ddd;
+            padding: 12px;
+            border: 2px solid transparent;
             border-radius: 8px;
-            background: white;
+            color: white;
             cursor: pointer;
-            transition: all 0.3s ease;
             text-align: center;
             font-weight: bold;
             font-size: 1em;
         }
 
-        .switch-btn:hover {
-            transform: translateY(-2px);
-            box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15);
+        .switch-btn:hover:enabled { filter: brightness(1.1); }
+        .switch-btn:disabled { cursor: not-allowed; opacity: 0.7; }
+        .switch-btn.on { background: #1e7e34; }
+        .switch-btn.off { background: #c82333; }
+        .switch-btn.unknown { background: #6c757d; }
+
+        .switch-power { margin-top: 4px; font-size: 0.9em; }
+        .switch-relay { margin-top: 2px; font-size: 0.75em; font-weight: normal; }
+
+        .wiring-note {
+            background: #eef3fb;
+            border-left: 4px solid #2a5298;
+            border-radius: 6px;
+            padding: 15px 20px;
+            margin-bottom: 15px;
+            color: #333;
+            line-height: 1.5;
+            text-align: left;
         }
 
-        .switch-btn.on {
-            background: #28a745;
-            color: white;
-            border-color: #28a745;
+        .wiring-note ul { margin: 8px 0 0 20px; }
+
+        #status-message {
+            min-height: 24px;
+            margin-bottom: 15px;
+            text-align: center;
+            font-weight: bold;
         }
 
-        .switch-btn.off {
-            background: white;
-            color: #666;
-            border-color: #ddd;
-        }
-
-        .switch-btn.loading {
-            opacity: 0.6;
-            cursor: wait;
-        }
+        #status-message.success { color: #1e7e34; }
+        #status-message.error { color: #c82333; }
 
         .master-controls {
             display: flex;
@@ -192,12 +201,12 @@
         }
 
         .master-btn.on {
-            background: #28a745;
+            background: #1e7e34;
             color: white;
         }
 
         .master-btn.off {
-            background: #dc3545;
+            background: #c82333;
             color: white;
         }
 
@@ -244,6 +253,17 @@
                 </div>
             </div>
 
+            <div class="wiring-note">
+                <strong>Buttons show power, not relay state.</strong> Click a switch to change it.
+                <ul>
+                    <li>SNAPs are wired normally closed: relay on = power off. Default is Power On.</li>
+                    <li>The megapack is wired normally open: relay on = power on. Default is Power Off.</li>
+                    <li>A SNAP only receives power while its chassis megapack is also on.</li>
+                    <li>The API and capc use relay state, so <code>capc -n CH1A --on</code> turns CH1A's power off.</li>
+                </ul>
+            </div>
+            <div id="status-message" role="status"></div>
+
             <div class="chassis-grid" id="chassis-grid">
                 <div style="text-align: center; padding: 40px; color: #666;">
                     Loading chassis data...
@@ -257,190 +277,194 @@
     </div>
 
     <script>
-        // State tracking
-        let switchStates = {};
-        let piStatus = {};
+        // Relay state (1 = relay on) is not the same as power:
+        //   normally_closed (SNAPs):    relay off = power on
+        //   normally_open   (megapack): relay off = power off
+        // Wiring comes from main_config.yaml.
+        let switchStates = {};  // name -> relay state (0, 1, or null if unknown)
+        let switchInfo = {};    // name -> {type, wiring}
+        let refreshing = false;
+        let changeCount = 0;    // lets a refresh notice that a switch changed while it ran
 
-        // Fetch initial data
-        async function fetchStatus() {
-            try {
-                const response = await fetch('/api/status');
-                const data = await response.json();
-                piStatus = data.raspberry_pis;
-                updatePiStatus(data);
-                await fetchAllSwitches();
-                updateLastUpdateTime();
-            } catch (error) {
-                console.error('Error fetching status:', error);
-            }
+        // true = power on, false = power off, null = unknown
+        function hasPower(name) {
+            const state = switchStates[name];
+            if (state !== 0 && state !== 1) return null;
+            return switchInfo[name].wiring === 'normally_closed' ? state === 0 : state === 1;
         }
 
-        async function fetchAllSwitches() {
+        function relayStateFor(name, powerOn) {
+            const relayOn = switchInfo[name].wiring === 'normally_closed' ? !powerOn : powerOn;
+            return relayOn ? 1 : 0;
+        }
+
+        function chassisOf(name) {
+            return parseInt(name.match(/^CH(\d+)/)[1]);
+        }
+
+        function snapsIn(chassisNum) {
+            return Object.keys(switchInfo).filter(name =>
+                chassisOf(name) === chassisNum && switchInfo[name].type === 'snap').sort();
+        }
+
+        async function refreshSwitches() {
+            if (refreshing) return;
+            refreshing = true;
+            const startCount = changeCount;
             try {
                 const response = await fetch('/api/switch/list');
+                if (!response.ok) throw new Error(`HTTP ${response.status}`);
                 const data = await response.json();
-                if (data.switches) {
+                // Drop this result if a switch changed while it was loading
+                if (startCount === changeCount) {
+                    switchInfo = data.switch_info;
                     switchStates = data.switches;
-                    renderChassis();
                 }
             } catch (error) {
                 console.error('Error fetching switches:', error);
+                switchStates = {};  // show Unknown rather than old states
+                showMessage('Could not read switch states. Check that the server is running and connected.', true);
+            } finally {
+                refreshing = false;
             }
+            render();
         }
 
-        function updatePiStatus(data) {
-            const pis = Object.values(data.raspberry_pis || {});
-            const online = pis.filter(pi => pi.status === 'online').length;
-            const total = pis.length;
-            
-            document.getElementById('pi-status').innerHTML = `
-                <span class="pi-indicator ${online === total ? 'online' : 'offline'}"></span>${online} / ${total}
-            `;
-            
-            document.getElementById('total-switches').textContent = data.total_switches || 0;
-        }
-
-        function renderChassis() {
-            const grid = document.getElementById('chassis-grid');
-            grid.innerHTML = '';
-
-            // Group switches by chassis
-            const chassisGroups = {1: [], 2: [], 3: [], 4: []};
-            
-            for (const [name, state] of Object.entries(switchStates)) {
-                const chassisNum = parseInt(name.match(/CH(\d)/)?.[1]);
-                if (chassisNum) {
-                    chassisGroups[chassisNum].push({name, state});
-                }
-            }
-
-            // Render each chassis
-            for (const [chassisNum, switches] of Object.entries(chassisGroups)) {
-                if (switches.length === 0) continue;
-
-                const chassisPower = switches.find(s => s.name === `CH${chassisNum}`);
-                const snapSwitches = switches.filter(s => s.name !== `CH${chassisNum}`);
-                
-                // Find which Pi controls this chassis
-                let piName = 'Unknown';
-                for (const [pi_id, pi_data] of Object.entries(piStatus)) {
-                    if (pi_data.chassis && pi_data.chassis.includes(parseInt(chassisNum))) {
-                        piName = pi_id;
-                        break;
-                    }
-                }
-
-                const card = document.createElement('div');
-                card.className = `chassis-card chassis-${chassisNum}`;
-                card.innerHTML = `
-                    <div class="chassis-header">
-                        <div class="chassis-title">Chassis ${chassisNum}</div>
-                        <div class="chassis-pi">Controlled by: ${piName}</div>
-                    </div>
-                    
-                    ${chassisPower ? `
-                    <div class="switch-section">
-                        <h3>Chassis Power</h3>
-                        <div class="switch-grid">
-                            ${renderSwitch(chassisPower.name, chassisPower.state)}
-                        </div>
-                    </div>
-                    ` : ''}
-                    
-                    <div class="switch-section">
-                        <h3>BACboard Controls (${snapSwitches.length} SNAPs)</h3>
-                        <div class="switch-grid">
-                            ${snapSwitches.map(s => renderSwitch(s.name, s.state)).join('')}
-                        </div>
-                    </div>
-
-                    <div class="master-controls">
-                        <button class="master-btn on" onclick="setAllChassisSwitches(${chassisNum}, 1)">
-                            Turn ON All (Chassis ${chassisNum})
-                        </button>
-                        <button class="master-btn off" onclick="setAllChassisSwitches(${chassisNum}, 0)">
-                            Turn OFF All (Chassis ${chassisNum})
-                        </button>
-                    </div>
-                `;
-                
-                grid.appendChild(card);
-            }
-        }
-
-        function renderSwitch(name, state) {
-            const stateClass = state === 1 ? 'on' : 'off';
-            const stateText = state === 1 ? 'ON' : 'OFF';
-            return `
-                <button class="switch-btn ${stateClass}" 
-                        data-switch="${name}" 
-                        onclick="toggleSwitch('${name}')">
-                    <div>${name}</div>
-                    <div style="font-size: 0.8em; margin-top: 5px;">${stateText}</div>
-                </button>
-            `;
-        }
-
-        async function toggleSwitch(name) {
-            const currentState = switchStates[name] || 0;
-            const newState = currentState === 1 ? 0 : 1;
-            
-            // Update UI immediately (optimistic)
-            const btn = document.querySelector(`[data-switch="${name}"]`);
-            btn.classList.add('loading');
-            
+        // Returns null on success, or an error message
+        async function setPower(name, powerOn) {
+            const state = relayStateFor(name, powerOn);
+            changeCount++;
             try {
                 const response = await fetch(`/api/switch/${name}`, {
                     method: 'POST',
                     headers: {'Content-Type': 'application/json'},
-                    body: JSON.stringify({state: newState})
+                    body: JSON.stringify({state})
                 });
-                
-                if (response.ok) {
-                    switchStates[name] = newState;
-                    renderChassis();
-                } else {
-                    throw new Error('Failed to toggle switch');
+                if (!response.ok) {
+                    const result = await response.json().catch(() => ({}));
+                    throw new Error(result.error || `HTTP ${response.status}`);
                 }
+                switchStates[name] = state;
+                return null;
             } catch (error) {
-                console.error('Error toggling switch:', error);
-                alert(`Failed to toggle ${name}`);
-                renderChassis(); // Revert UI
+                console.error(`Failed to set ${name}:`, error);
+                switchStates[name] = null;  // the relay may or may not have moved
+                return error.message;
+            } finally {
+                changeCount++;
             }
         }
 
-        async function setAllChassisSwitches(chassisNum, state) {
-            const switches = Object.keys(switchStates).filter(name => 
-                name.startsWith(`CH${chassisNum}`)
-            );
-            
-            for (const name of switches) {
-                try {
-                    await fetch(`/api/switch/${name}`, {
-                        method: 'POST',
-                        headers: {'Content-Type': 'application/json'},
-                        body: JSON.stringify({state})
-                    });
-                    switchStates[name] = state;
-                } catch (error) {
-                    console.error(`Failed to set ${name}:`, error);
-                }
-            }
-            
-            renderChassis();
+        async function togglePower(name) {
+            const powerOn = !hasPower(name);
+            document.querySelector(`[data-switch="${name}"]`).disabled = true;
+            const error = await setPower(name, powerOn);
+            showMessage(error ? `${name} failed: ${error}` : `${name}: Power ${powerOn ? 'On' : 'Off'}`, Boolean(error));
+            render();
         }
 
-        function updateLastUpdateTime() {
-            const now = new Date();
-            document.getElementById('last-update').textContent = 
-                `Last updated: ${now.toLocaleTimeString()}`;
+        // Switches every SNAP in one chassis. Never touches the megapack.
+        async function setAllSnaps(chassisNum, powerOn) {
+            const word = powerOn ? 'on' : 'off';
+            if (!confirm(`Turn ${word} all SNAPs in chassis ${chassisNum}? The megapack will not change.`)) return;
+
+            const failed = [];
+            for (const name of snapsIn(chassisNum)) {
+                if (await setPower(name, powerOn)) failed.push(name);
+                render();
+            }
+            showMessage(failed.length
+                ? `Failed to turn ${word}: ${failed.join(', ')}`
+                : `Chassis ${chassisNum}: all SNAPs turned ${word}`, failed.length > 0);
+        }
+
+        function renderSwitch(name) {
+            const power = hasPower(name);
+            const cls = power === null ? 'unknown' : power ? 'on' : 'off';
+            const label = power === null ? 'Unknown' : power ? 'Power On' : 'Power Off';
+            const relay = power === null ? 'Relay unknown' : `Relay ${switchStates[name] === 1 ? 'on' : 'off'}`;
+            return `
+                <button class="switch-btn ${cls}" data-switch="${name}"
+                        onclick="togglePower('${name}')" ${power === null ? 'disabled' : ''}>
+                    <div>${name}</div>
+                    <div class="switch-power">${label}</div>
+                    <div class="switch-relay">${relay}</div>
+                </button>
+            `;
+        }
+
+        function render() {
+            const chassisNums = [...new Set(Object.keys(switchInfo).map(chassisOf))].sort((a, b) => a - b);
+            updateHeader(chassisNums);
+
+            document.getElementById('chassis-grid').innerHTML = chassisNums.map(num => {
+                const snaps = snapsIn(num);
+                const megapacks = Object.keys(switchInfo).filter(name =>
+                    chassisOf(name) === num && switchInfo[name].type === 'megapack');
+                return `
+                    <div class="chassis-card chassis-${num}">
+                        <div class="chassis-header">
+                            <div class="chassis-title">Chassis ${num}</div>
+                            ${chassisSubtitle(num)}
+                        </div>
+                        <div class="switch-section">
+                            <h3>Megapack</h3>
+                            <div class="switch-grid">${megapacks.map(renderSwitch).join('')}</div>
+                        </div>
+                        <div class="switch-section">
+                            <h3>SNAPs (${snaps.length})</h3>
+                            <div class="switch-grid">${snaps.map(renderSwitch).join('')}</div>
+                        </div>
+                        <div class="master-controls">
+                            <button class="master-btn on" onclick="setAllSnaps(${num}, true)">Turn On All SNAPs</button>
+                            <button class="master-btn off" onclick="setAllSnaps(${num}, false)">Turn Off All SNAPs</button>
+                        </div>
+                    </div>
+                `;
+            }).join('');
+        }
+
+        let messageTimer;
+        function showMessage(text, isError) {
+            const el = document.getElementById('status-message');
+            el.textContent = text;
+            el.className = isError ? 'error' : 'success';
+            clearTimeout(messageTimer);
+            messageTimer = setTimeout(() => { el.textContent = ''; }, isError ? 8000 : 3000);
+        }
+
+        let piStatus = {};
+
+        function chassisSubtitle(num) {
+            const pi = Object.keys(piStatus).find(id => (piStatus[id].chassis || []).includes(num));
+            return `<div class="chassis-pi">Controlled by: ${pi || 'Unknown'}</div>`;
+        }
+
+        function updateHeader() {
+            const pis = Object.values(piStatus);
+            const online = pis.filter(pi => pi.status === 'online').length;
+            document.getElementById('pi-status').innerHTML = `
+                <span class="pi-indicator ${online === pis.length ? 'online' : 'offline'}"></span>${online} / ${pis.length}
+            `;
+            document.getElementById('total-switches').textContent = Object.keys(switchInfo).length;
+            document.getElementById('last-update').textContent =
+                `Last updated: ${new Date().toLocaleTimeString()}`;
+        }
+
+        async function refresh() {
+            try {
+                const response = await fetch('/api/status');
+                piStatus = (await response.json()).raspberry_pis;
+            } catch (error) {
+                console.error('Error fetching status:', error);
+                piStatus = {};
+            }
+            await refreshSwitches();
         }
 
         // Auto-refresh every 5 seconds
-        setInterval(fetchStatus, 5000);
-
-        // Initial load
-        fetchStatus();
+        setInterval(refresh, 5000);
+        refresh();
     </script>
 </body>
 </html>
