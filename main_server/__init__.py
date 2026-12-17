@@ -8,7 +8,7 @@ import sqlite3
 from datetime import datetime
 import json
 
-from .discovery import find_pis
+from .discovery import find_pis, parse_search_network
 
 # Load main server configuration
 def load_config():
@@ -35,6 +35,7 @@ RASPBERRY_PIS = CONFIG.get('raspberry_pis', {})
 STATUS_CHECK_INTERVAL = CONFIG.get('status_check_interval', 30)
 REQUEST_TIMEOUT = CONFIG.get('request_timeout', 5)
 
+SEARCH_NETWORK = parse_search_network(CONFIG.get('search_network'))  # None = every local network
 SEARCH_INTERVAL = 60  # Minimum seconds between network searches while a Pi is missing
 
 
@@ -361,7 +362,7 @@ def check_pi_status():
                 found = find_pis({
                     pi_id: (RASPBERRY_PIS[pi_id]['mac_address'].lower(), RASPBERRY_PIS[pi_id].get('port', 5001))
                     for pi_id in missing
-                })
+                }, SEARCH_NETWORK)
                 for pi_id, ip in found.items():
                     last_ips[pi_id] = ip
                     check_pi(pi_id, ip)

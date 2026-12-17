@@ -62,6 +62,7 @@ nano main_config.yaml
 ```
 
 **What to edit:**
+- **Network to search** (`search_network`) - the network the Pis are on, if known. Leave blank to search every network the main server is on.
 - **Pi MAC addresses** (`mac_address`) - the MAC of each Pi's Ethernet port (run `ip link` on the Pi). No IP addresses are configured anywhere.
 - **Hardware specs** (`num_relay_hats`, `relays_per_hat`) per Pi (default is 3 HATs per pi with 8 relays per HAT)
 - **Switch mappings** (`switch_mapping` section) for each Pi
@@ -86,14 +87,23 @@ git push origin main
 
 - **The network assigns each Pi an IP by DHCP.** Nobody sets or needs to know it, and it can change.
 - **Each Pi identifies itself by its MAC address**, which never changes. It finds its MAC in `main_config.yaml` and loads that entry's chassis and switches.
-- **The main server finds the Pis by MAC address.** It asks every address on the networks it is connected to on port 5001, and matches the MAC addresses that come back. If a Pi's IP changes, the server finds it again, usually within about two minutes.
+- **The main server finds the Pis by MAC address.** It asks every address on the network on port 5001, and matches the MAC addresses that come back. If a Pi's IP changes, the server finds it again, usually within about two minutes.
 
 **Requirements:**
-- The Pis and the main server must be on the same network.
+- The Pis and the main server must be on the same network, or `search_network` must be set to a network the main server can reach.
 - That network must have DHCP.
 - Port 5001 must be open from the main server to the Pis.
 
-The search covers networks up to `/20` (4094 addresses). On a larger network, it covers the `/20` block around the main server's own address.
+**Choosing the network to search** (`search_network` in `main_config.yaml`):
+
+| `search_network` | What the main server searches |
+|------------------|-------------------------------|
+| Blank (default) | Every network the main server is on |
+| `"192.168.1.0/24"` (example) | Only that network |
+
+Set it once you know which network the Pis are on, then restart the main server (`sudo docker compose up -d --build`). Only the main server uses it, so the Pis don't need to be updated.
+
+The largest network you can set is `/20` (4094 addresses). If it is blank and the main server is on a larger network, the search covers the `/20` block around the main server's own address.
 
 #### Initial Setup (ONE TIME per Pi)
 
@@ -172,6 +182,7 @@ sudo systemctl disable set-static-ip.service
 sudo rm /etc/systemd/system/set-static-ip.service /usr/local/bin/set_static_ip_nm.sh
 sudo sed -i 's/ set-static-ip.service//' /etc/systemd/system/pi_server.service
 sudo systemctl daemon-reload
+sudo nmcli con mod "Wired connection 1" ipv4.method auto ipv4.addresses "" ipv4.gateway "" ipv4.dns ""
 sudo reboot
 ```
 
@@ -265,6 +276,8 @@ curl -X POST http://<pi-ip>:5001/api/relay/0/1 \
 **Edit based on hardware design and each Pi's MAC address:**
 
 ```yaml
+search_network:   # Blank = search every network. Or set one, such as "192.168.1.0/24"
+
 raspberry_pis:
   pi_1:
     mac_address: "88:a2:9e:1d:93:ac"

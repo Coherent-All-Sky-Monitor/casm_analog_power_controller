@@ -4,8 +4,13 @@
 
 # Pis are identified by the MAC address of their Ethernet port, not by IP.
 # Each Pi finds its own entry by MAC. The main server finds each Pi's current
-# IP by searching the networks the server is on, so no IPs are configured here.
+# IP by searching the network, so no Pi IPs are configured here.
 # To get a Pi's MAC address, run on the Pi: ip link
+
+# Network the Pis are on, if known. The main server then searches only this network.
+# Example: search_network: "192.168.1.0/24" searches 192.168.1.1 to 192.168.1.254.
+# Leave blank to search every network the main server is on.
+search_network:
 
 raspberry_pis:
   pi_1:

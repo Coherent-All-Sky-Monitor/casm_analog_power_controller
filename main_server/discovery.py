@@ -3,7 +3,8 @@ Finds the Raspberry Pis on the network by MAC address.
 
 Pis get their IP addresses from DHCP, so the IPs are not known in advance and
 can change. Each Pi reports its MAC address at /api/status. To find the Pis,
-this asks every address on the networks this computer is connected to.
+this asks every address on search_network from main_config.yaml, or, if that is
+blank, on every network this computer is connected to.
 """
 
 import ipaddress
@@ -16,8 +17,9 @@ import requests
 # Virtual interfaces created by Docker. The Pis are never on these.
 VIRTUAL_INTERFACES = ('docker', 'br-', 'veth')
 
-# Largest network to search in full (/20 = 4094 addresses). On a larger one,
-# only the /20 block around this computer's own address is searched.
+# Largest network to search (/20 = 4094 addresses). If search_network is blank and
+# this computer is on a larger network, only the /20 block around its own address
+# is searched.
 MAX_PREFIX = 20
 
 SEARCH_THREADS = 64
@@ -44,6 +46,30 @@ def get_local_networks():
     return networks
 
 
+def parse_search_network(value):
+    """
+    Read the search_network setting from main_config.yaml.
+
+    Returns:
+        The network to search, or None if the setting is blank
+    """
+    if not value:
+        return None
+    try:
+        if '/' not in str(value):
+            raise ValueError('the network size is missing, such as /24')
+        network = ipaddress.IPv4Network(str(value).strip(), strict=False)
+        if network.prefixlen < MAX_PREFIX:
+            raise ValueError(f'the network is too large, use /{MAX_PREFIX} or smaller')
+    except ValueError as e:
+        raise ValueError(
+            f"\nERROR: Invalid search_network in main_config.yaml: {value}\n"
+            f"Reason: {e}\n"
+            f'Use a network such as "192.168.1.0/24", or leave it blank to search every network'
+        ) from None
+    return network
+
+
 def get_mac_at(ip, port):
     """Get the MAC address reported by the Pi server at this address, or None if there isn't one"""
     try:
@@ -54,17 +80,18 @@ def get_mac_at(ip, port):
         return None  # nothing there, or not one of our Pis
 
 
-def find_pis(wanted):
+def find_pis(wanted, search_network=None):
     """
-    Search the local networks for Pis.
+    Search the network for Pis.
 
     Args:
         wanted: {pi_id: (mac_address, port)}
+        search_network: The only network to search, or None for every local network
 
     Returns:
         dict: {pi_id: ip_address} for each Pi that was found
     """
-    networks = get_local_networks()
+    networks = {search_network} if search_network else get_local_networks()
     print(f"Searching for {', '.join(sorted(wanted))} on: {', '.join(sorted(map(str, networks))) or 'no networks'}")
 
     ports = {port for _, port in wanted.values()}
