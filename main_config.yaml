@@ -2,16 +2,21 @@
 # All switch mappings are centralized here!
 # Edit this file locally, then push to GitHub
 
+# Pis are identified by the MAC address of their Ethernet port, not by IP.
+# Each Pi finds its own entry by MAC. The main server finds each Pi's current
+# IP by searching the networks the server is on, so no IPs are configured here.
+# To get a Pi's MAC address, run on the Pi: ip link
+
 raspberry_pis:
   pi_1:
-    ip_address: "192.168.120.192"
+    mac_address: "88:a2:9e:1d:93:ac"
     port: 5001
     chassis: [1, 2]
     description: "Pi 1 - Chassis 1 & 2"
     num_relay_hats: 3
     relays_per_hat: 8
     
-    # Switch mappings for Chassis 1 & 2 (customize based on actual wiring!)
+    # Switch mappings for Chassis 1 & 2
     switch_mapping:
       # ============ CHASSIS 1 (12 switches total) ============
       # 1 megapack (full chassis power) switch + 11 individual SNAP switches
@@ -43,14 +48,14 @@ raspberry_pis:
       CH2K: {hat: 0, relay: 8, type: snap, wiring: normally_closed}  # SNAP 11
   
   pi_2:
-    ip_address: "192.168.120.193"
+    mac_address: "d8:3a:dd:c0:94:0d"
     port: 5001
     chassis: [3, 4]
     description: "Pi 2 - Chassis 3 & 4"
     num_relay_hats: 3
     relays_per_hat: 8
     
-    # Switch mappings for Chassis 3 & 4 (customize based on actual wiring!)
+    # Switch mappings for Chassis 3 & 4
     switch_mapping:
       # ============ CHASSIS 3 (12 switches total) ============
       CH3: {hat: 2, relay: 4, type: megapack, wiring: normally_open}   # Megapack: full power for chassis 3

@@ -8,6 +8,8 @@ import sqlite3
 from datetime import datetime
 import json
 
+from .discovery import find_pis
+
 # Load main server configuration
 def load_config():
     """Load configuration from main_config.yaml"""
@@ -16,7 +18,7 @@ def load_config():
     if not config_path.exists():
             raise FileNotFoundError(
                 f"Main server config not found at {config_path}. "
-                "Please create main_config.yaml with Raspberry Pi addresses."
+                "Please create main_config.yaml with Raspberry Pi MAC addresses."
             )
     
     try:
@@ -32,6 +34,31 @@ CONFIG = load_config()
 RASPBERRY_PIS = CONFIG.get('raspberry_pis', {})
 STATUS_CHECK_INTERVAL = CONFIG.get('status_check_interval', 30)
 REQUEST_TIMEOUT = CONFIG.get('request_timeout', 5)
+
+SEARCH_INTERVAL = 60  # Minimum seconds between network searches while a Pi is missing
+
+
+def check_mac_addresses():
+    """Every Pi needs its own MAC address, since that is how the server finds it"""
+    macs = [str(pi.get('mac_address', '')).lower() for pi in RASPBERRY_PIS.values()]
+    if '' in macs or len(set(macs)) != len(macs):
+        raise ValueError(
+            f"\nERROR: Every Pi in main_config.yaml needs a different mac_address\n"
+            f"Got: {dict(zip(RASPBERRY_PIS, macs))}"
+        )
+
+check_mac_addresses()
+
+# Current IP address of each Pi, or None while it can't be reached.
+# Filled in by the status thread.
+pi_ips = {pi_id: None for pi_id in RASPBERRY_PIS}
+
+
+def get_pi_url(pi_id):
+    """Get a Pi's current base URL, or None while it can't be reached"""
+    ip = pi_ips[pi_id]
+    return f"http://{ip}:{RASPBERRY_PIS[pi_id].get('port', 5001)}" if ip else None
+
 
 # Status cache
 pi_status_cache = {}
@@ -142,34 +169,22 @@ class PiRouter:
         self._build_switch_mappings()
     
     def _build_switch_mappings(self):
-        """Build mappings from switch names to Pi addresses AND relay positions"""
-        self.switch_to_pi = {}  # switch_name -> pi_url
-        self.switch_to_relay = {}  # switch_name -> {pi_url, hat, relay}
-        self.chassis_to_pi = {}  # chassis_num -> pi_info
+        """Build mappings from switch names to Pi IDs AND relay positions"""
+        self.switch_to_pi = {}  # switch_name -> pi_id
+        self.switch_to_relay = {}  # switch_name -> {pi_id, hat, relay}
+        self.chassis_to_pi = {}  # chassis_num -> pi_id
         self.switch_info = {}  # switch_name -> {type, wiring}
         
         for pi_id, pi_data in self.pi_config.items():
-            ip = pi_data.get('ip_address')
-            port = pi_data.get('port', 5001)
-            chassis_list = pi_data.get('chassis', [])
-            switch_mapping = pi_data.get('switch_mapping', {})
-            
-            pi_url = f"http://{ip}:{port}"
-            
             # Map each chassis to this Pi
-            for chassis_num in chassis_list:
-                self.chassis_to_pi[chassis_num] = {
-                    'pi_id': pi_id,
-                    'pi_url': pi_url,
-                    'ip': ip,
-                    'port': port
-                }
+            for chassis_num in pi_data.get('chassis', []):
+                self.chassis_to_pi[chassis_num] = pi_id
             
-            # Map each switch to its Pi URL and relay position
-            for switch_name, relay_pos in switch_mapping.items():
-                self.switch_to_pi[switch_name.upper()] = pi_url
+            # Map each switch to its Pi and relay position
+            for switch_name, relay_pos in pi_data.get('switch_mapping', {}).items():
+                self.switch_to_pi[switch_name.upper()] = pi_id
                 self.switch_to_relay[switch_name.upper()] = {
-                    'pi_url': pi_url,
+                    'pi_id': pi_id,
                     'hat': relay_pos.get('hat'),
                     'relay': relay_pos.get('relay')
                 }
@@ -177,37 +192,37 @@ class PiRouter:
     
     def get_relay_info(self, switch_name):
         """
-        Get complete relay information for a switch (Pi URL, HAT, relay).
+        Get complete relay information for a switch (Pi ID, HAT, relay).
         
         Args:
             switch_name: Logical switch name (e.g., 'CH1', 'CH1A')
         
         Returns:
-            dict: {'pi_url': str, 'hat': int, 'relay': int} or None
+            dict: {'pi_id': str, 'hat': int, 'relay': int} or None
         """
         return self.switch_to_relay.get(switch_name.upper())
     
     def get_pi_for_switch(self, switch_name):
         """
-        Get the Pi URL for a given switch name.
+        Get the Pi ID for a given switch name.
         
         Args:
             switch_name: Switch name like 'CH1', 'CH1A', etc.
         
         Returns:
-            str: URL of the Pi, or None if not found
+            str: Pi ID, or None if not found
         """
         return self.switch_to_pi.get(switch_name.upper())
     
     def get_pi_for_chassis(self, chassis_num):
         """
-        Get the Pi info for a given chassis number.
+        Get the Pi ID for a given chassis number.
         
         Args:
             chassis_num: Chassis number (1-4)
         
         Returns:
-            dict: Pi information, or None if not found
+            str: Pi ID, or None if not found
         """
         return self.chassis_to_pi.get(chassis_num)
     
@@ -220,12 +235,12 @@ class PiRouter:
 router = PiRouter(RASPBERRY_PIS)
 
 
-def forward_to_pi(pi_url, endpoint, method='GET', data=None, timeout=None):
+def forward_to_pi(pi_id, endpoint, method='GET', data=None, timeout=None):
     """
     Forward an HTTP request to a Raspberry Pi.
     
     Args:
-        pi_url: URL of the Pi
+        pi_id: Which Pi to send to (e.g., 'pi_1')
         endpoint: API endpoint (e.g., '/api/switch/CH1')
         method: HTTP method ('GET' or 'POST')
         data: JSON data for POST requests
@@ -236,6 +251,14 @@ def forward_to_pi(pi_url, endpoint, method='GET', data=None, timeout=None):
     """
     if timeout is None:
         timeout = REQUEST_TIMEOUT
+    
+    pi_url = get_pi_url(pi_id)
+    if pi_url is None:
+        return {
+            'error': f'{pi_id} has not been found on the network',
+            'pi_id': pi_id,
+            'suggestion': 'Check its power and Ethernet. The server keeps searching for it.'
+        }, 503
     
     full_url = f"{pi_url}{endpoint}"
     
@@ -271,57 +294,77 @@ def forward_to_pi(pi_url, endpoint, method='GET', data=None, timeout=None):
         }, 500
 
 
+def check_pi(pi_id, ip):
+    """
+    Check the Pi at this IP and record its status.
+    
+    The Pi is only online if the MAC address it reports is the right one, so
+    a different device that took over this IP is never mistaken for it.
+    
+    Returns:
+        bool: True if this is the right Pi and it is online
+    """
+    pi_data = RASPBERRY_PIS[pi_id]
+    start_time = time.time()
+    pi_response = None
+    error_msg = None
+    
+    if ip is None:
+        error_msg = 'Not found on the network'
+    else:
+        try:
+            response = requests.get(
+                f"http://{ip}:{pi_data.get('port', 5001)}/api/status",
+                timeout=REQUEST_TIMEOUT
+            )
+            response.raise_for_status()
+            pi_response = response.json()
+            mac = pi_response.get('mac_address')
+            if mac != pi_data['mac_address'].lower():
+                error_msg = f'Device at {ip} has MAC address {mac}, not {pi_data["mac_address"]}'
+                pi_response = None
+        except Exception as e:
+            error_msg = str(e)
+    
+    online = error_msg is None
+    pi_ips[pi_id] = ip if online else None
+    
+    status = {
+        'status': 'online' if online else 'offline',
+        'last_check': time.time(),
+        'pi_url': get_pi_url(pi_id)
+    }
+    if online:
+        status['response'] = pi_response
+    else:
+        status['error'] = error_msg
+    with pi_status_lock:
+        pi_status_cache[pi_id] = status
+    
+    log_status_check(pi_id, status['status'], error_msg=error_msg,
+                     response_time_ms=(time.time() - start_time) * 1000, pi_response=pi_response)
+    return online
+
+
 def check_pi_status():
-    """Background task to periodically check status of all Pis"""
+    """Background task to find the Pis and periodically check their status"""
+    last_ips = {pi_id: None for pi_id in RASPBERRY_PIS}
+    last_search = None
+    
     while True:
         try:
-            for pi_id, pi_data in RASPBERRY_PIS.items():
-                ip = pi_data.get('ip_address')
-                port = pi_data.get('port', 5001)
-                pi_url = f"http://{ip}:{port}"
-                
-                # Measure response time
-                start_time = time.time()
-                
-                try:
-                    response = requests.get(
-                        f"{pi_url}/api/status",
-                        timeout=REQUEST_TIMEOUT
-                    )
-                    response_time_ms = (time.time() - start_time) * 1000
-                    status = 'online' if response.status_code == 200 else 'error'
-                    
-                    with pi_status_lock:
-                        pi_status_cache[pi_id] = {
-                            'status': status,
-                            'last_check': time.time(),
-                            'response': response.json() if response.status_code == 200 else None,
-                            'pi_url': pi_url
-                        }
-                    
-                    # Log the status check
-                    if response.status_code == 200:
-                        pi_response = response.json()
-                    else:
-                        pi_response = None
-                    log_status_check(pi_id, status, error_msg=None, 
-                                   response_time_ms=response_time_ms, pi_response=pi_response)
-                    
-                except Exception as e:
-                    response_time_ms = (time.time() - start_time) * 1000
-                    error_msg = str(e)
-                    
-                    with pi_status_lock:
-                        pi_status_cache[pi_id] = {
-                            'status': 'offline',
-                            'last_check': time.time(),
-                            'error': error_msg,
-                            'pi_url': pi_url
-                        }
-                    
-                    # Log the failure
-                    log_status_check(pi_id, 'offline', error_msg=error_msg, 
-                                   response_time_ms=response_time_ms, pi_response=None)
+            # Try each Pi's last address first, then search for any that are missing
+            missing = [pi_id for pi_id in RASPBERRY_PIS if not check_pi(pi_id, last_ips[pi_id])]
+            
+            if missing and (last_search is None or time.monotonic() - last_search >= SEARCH_INTERVAL):
+                last_search = time.monotonic()
+                found = find_pis({
+                    pi_id: (RASPBERRY_PIS[pi_id]['mac_address'].lower(), RASPBERRY_PIS[pi_id].get('port', 5001))
+                    for pi_id in missing
+                })
+                for pi_id, ip in found.items():
+                    last_ips[pi_id] = ip
+                    check_pi(pi_id, ip)
                     
         except Exception as e:
             print(f"Error in status check thread: {e}")
@@ -352,7 +395,8 @@ def create_app():
         for pi_id, pi_config in RASPBERRY_PIS.items():
             status_data = pi_statuses.get(pi_id, {'status': 'unknown'})
             merged_statuses[pi_id] = {
-                'ip_address': pi_config.get('ip_address'),
+                'ip_address': pi_ips[pi_id],
+                'mac_address': pi_config.get('mac_address'),
                 'port': pi_config.get('port', 5001),
                 'chassis': pi_config.get('chassis', []),
                 'description': pi_config.get('description', ''),
@@ -382,16 +426,16 @@ def create_app():
     @app.route('/api/switch/<switch_name>', methods=['GET'])
     def get_switch_state(switch_name):
         """Get the state of a switch by its logical name (e.g., CH1, CH1A)"""
-        pi_url = router.get_pi_for_switch(switch_name)
+        pi_id = router.get_pi_for_switch(switch_name)
         
-        if pi_url is None:
+        if pi_id is None:
             return jsonify({
                 'error': f'Invalid switch name: {switch_name}',
                 'valid_switches': router.get_all_switches()
             }), 400
         
         response, status_code = forward_to_pi(
-            pi_url, 
+            pi_id,
             f'/api/switch/{switch_name}',
             method='GET'
         )
@@ -415,6 +459,7 @@ def create_app():
         
         # Send complete relay instruction to Pi (hat, relay, state)
         pi_data = {
+            'pi_id': relay_info['pi_id'],
             'switch_name': switch_name.upper(),
             'hat': relay_info['hat'],
             'relay': relay_info['relay'],
@@ -422,7 +467,7 @@ def create_app():
         }
         
         response, status_code = forward_to_pi(
-            relay_info['pi_url'],
+            relay_info['pi_id'],
             f'/api/relay/control',  # New endpoint on Pi that accepts full instructions
             method='POST',
             data=pi_data
@@ -459,9 +504,6 @@ def create_app():
         
         # Get Pi info
         pi_config = RASPBERRY_PIS[pi_id]
-        ip = pi_config.get('ip_address')
-        port = pi_config.get('port', 5001)
-        pi_url = f"http://{ip}:{port}"
         
         # Validate HAT and relay numbers
         num_hats = pi_config.get('num_relay_hats', 3)
@@ -482,6 +524,7 @@ def create_app():
         
         # Send direct relay control to Pi (relay is already 1-based, no conversion!)
         pi_data = {
+            'pi_id': pi_id,
             'switch_name': f'{pi_id}_HAT{hat}_R{relay}',  # Descriptive name
             'hat': hat,
             'relay': relay,
@@ -489,7 +532,7 @@ def create_app():
         }
         
         response, status_code = forward_to_pi(
-            pi_url,
+            pi_id,
             f'/api/relay/control',
             method='POST',
             data=pi_data
@@ -520,9 +563,6 @@ def create_app():
         
         # Get Pi info
         pi_config = RASPBERRY_PIS[pi_id]
-        ip = pi_config.get('ip_address')
-        port = pi_config.get('port', 5001)
-        pi_url = f"http://{ip}:{port}"
         
         # Validate HAT and relay numbers
         num_hats = pi_config.get('num_relay_hats', 3)
@@ -534,7 +574,7 @@ def create_app():
         
         # Forward to Pi (relay is already 1-based, no conversion needed!)
         response, status_code = forward_to_pi(
-            pi_url,
+            pi_id,
             f'/api/relay/{hat}/{relay}',
             method='GET'
         )
@@ -549,18 +589,10 @@ def create_app():
         all_switches = {}
         errors = []
         
-        # Group switches by Pi to minimize requests
-        pi_to_switches = {}
-        for switch_name in router.get_all_switches():
-            pi_url = router.get_pi_for_switch(switch_name)
-            if pi_url not in pi_to_switches:
-                pi_to_switches[pi_url] = []
-            pi_to_switches[pi_url].append(switch_name)
-        
         # Query each Pi once for all its switches
-        for pi_url, switches in pi_to_switches.items():
+        for pi_id in RASPBERRY_PIS:
             response, status_code = forward_to_pi(
-                pi_url,
+                pi_id,
                 '/api/switch/list',
                 method='GET'
             )
@@ -571,7 +603,7 @@ def create_app():
                 all_switches.update(pi_switches)
             else:
                 errors.append({
-                    'pi_url': pi_url,
+                    'pi_id': pi_id,
                     'error': response.get('error', 'Unknown error')
                 })
         
@@ -589,16 +621,16 @@ def create_app():
         if chassis_num < 1 or chassis_num > 4:
             return jsonify({'error': 'Chassis number must be 1-4'}), 400
         
-        pi_info = router.get_pi_for_chassis(chassis_num)
+        pi_id = router.get_pi_for_chassis(chassis_num)
         
-        if pi_info is None:
+        if pi_id is None:
             return jsonify({
                 'error': f'No Pi configured to control chassis {chassis_num}',
                 'available_chassis': sorted(router.chassis_to_pi.keys())
             }), 404
         
         response, status_code = forward_to_pi(
-            pi_info['pi_url'],
+            pi_id,
             f'/api/switch/chassis/{chassis_num}',
             method='GET'
         )
@@ -620,12 +652,13 @@ def create_app():
             
             pi_list.append({
                 'pi_id': pi_id,
-                'ip_address': pi_data.get('ip_address'),
+                'ip_address': pi_ips[pi_id],
+                'mac_address': pi_data.get('mac_address'),
                 'port': pi_data.get('port', 5001),
                 'chassis': pi_data.get('chassis', []),
                 'status': status.get('status'),
                 'last_check': status.get('last_check'),
-                'pi_url': f"http://{pi_data.get('ip_address')}:{pi_data.get('port', 5001)}"
+                'pi_url': get_pi_url(pi_id)
             })
         
         return jsonify({

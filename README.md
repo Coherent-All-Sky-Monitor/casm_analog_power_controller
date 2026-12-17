@@ -33,7 +33,7 @@ sudo chmod +x /usr/local/bin/capc
 ./capc -n CH1A --on              # 1. Main server + switch name (-n tag for name)
 ./capc -s 1 -r 7 --on            # 2. Main server + HAT/relay number (-s tag for HAT) (-r tag for relay)
 ./capc -n CH1A --on -d           # 3. Pi direct + switch name
-./capc -s 1 -r 7 --on -d         # 4. Pi direct + HAT/relay number
+./capc -s 1 -r 7 --on -d -p <pi-ip>  # 4. Pi direct + HAT/relay number
 
 # Get info
 ./capc --status                  # System status
@@ -62,7 +62,7 @@ nano main_config.yaml
 ```
 
 **What to edit:**
-- **Pi IP addresses** (`ip_address`) - must match static IPs set on Pis
+- **Pi MAC addresses** (`mac_address`) - the MAC of each Pi's Ethernet port (run `ip link` on the Pi). No IP addresses are configured anywhere.
 - **Hardware specs** (`num_relay_hats`, `relays_per_hat`) per Pi (default is 3 HATs per pi with 8 relays per HAT)
 - **Switch mappings** (`switch_mapping` section) for each Pi
   - Customize `{hat: X, relay: Y}` based on actual wiring
@@ -76,249 +76,131 @@ git push origin main
 
 ### Step 2: Deploy to Raspberry Pis
 
-**Same steps for ALL Pis - they auto-configure based on Static IP!**
+**Same steps for ALL Pis - they auto-configure based on MAC address!**
 
 > **Note:** The Pis use username `casm` (not the default `pi`). Make sure both Pis have the same username for consistency.
 
 > **Important:** Pis have WiFi/Bluetooth hardware **disabled** to prevent Radio Frequency Interference (RFI) with the radio telescope. WiFi is temporarily enabled ONLY for initial setup (to install dependencies), then disabled via sudo nano /boot/firmware/config.txt, dtoverlay=disable-wifi, dtoverlay=disable-bt, before deployment.
 
-#### Static IP Configuration
+#### How the Pis and the Main Server Find Each Other
 
-**Development Setup:**
-- Pi connects to WiFi network
-- Configure static IPs on Pi
-- To SSH into Pi: Computer and Pi must be on same WiFi network (or connected via Ethernet with compatible subnet) or connected via ethernet cable with same subnet
+- **The network assigns each Pi an IP by DHCP.** Nobody sets or needs to know it, and it can change.
+- **Each Pi identifies itself by its MAC address**, which never changes. It finds its MAC in `main_config.yaml` and loads that entry's chassis and switches.
+- **The main server finds the Pis by MAC address.** It asks every address on the networks it is connected to on port 5001, and matches the MAC addresses that come back. If a Pi's IP changes, the server finds it again, usually within about two minutes.
 
-**Configure Static IPs on Pi on Boot (RPi 5 using systemd):**
+**Requirements:**
+- The Pis and the main server must be on the same network.
+- That network must have DHCP.
+- Port 5001 must be open from the main server to the Pis.
 
-```bash
-# Step 1: Create boot script
-sudo nano /usr/local/bin/set_static_ip_nm.sh
-
-# Paste this script and save (Ctrl+O, then Enter, then Ctrl+X):
-#!/bin/bash
-# Force static IP on Raspberry Pi 5 (Bookworm) Ethernet interface, every boot
-# Configure IP settings to match your network subnet
-
-# Ethernet interface on RPi 5
-INTERFACE="end0"
-
-# Configure IP settings to match your network subnet
-# Development: Use your local subnet (e.g., 192.168.1.x)
-# Production (OVRO): REPLACE with subnet provided by network admins
-IP_ADDRESS="192.168.1.2/24"  # REPLACE: Your chosen static IP (e.g., 192.168.1.3 for Pi 2, or OVRO subnet IP)
-NETWORK="192.168.1.0/24"     # REPLACE: Match your subnet (change for OVRO subnet)
-GATEWAY="192.168.1.1"        # REPLACE: Your router/gateway IP (change for OVRO gateway)
-
-sleep 2
-
-# Bring up interface even if no cable is connected
-ip link set "$INTERFACE" up
-
-# Remove any DHCP or old addresses
-ip addr flush dev "$INTERFACE"
-
-# Assign static IP
-ip addr add "$IP_ADDRESS" dev "$INTERFACE"
-
-# Add local route
-ip route add "$NETWORK" dev "$INTERFACE"
-
-# Add default route
-ip route add default via "$GATEWAY"
-
-echo "Static IP $IP_ADDRESS assigned to $INTERFACE"
-
-# Step 2: Make script executable
-sudo chmod +x /usr/local/bin/set_static_ip_nm.sh
-
-# Step 3: Create systemd service
-sudo nano /etc/systemd/system/set-static-ip.service
-
-# Paste this service configuration:
-[Unit]
-Description=Applies static IP on boot through network manager compatible with RPI 5
-After=network-pre.target
-Before=NetworkManager.service
-Wants=network-pre.target
-
-[Service]
-Type=oneshot
-ExecStart=/usr/local/bin/set_static_ip_nm.sh
-RemainAfterExit=yes
-
-[Install]
-WantedBy=multi-user.target
-
-# Step 4: Enable and start the service
-sudo systemctl daemon-reload
-sudo systemctl enable set-static-ip.service
-sudo systemctl start set-static-ip.service
-
-# Step 5: Reboot and verify
-sudo reboot
-
-# After reboot, check IP:
-hostname -I
-```
-
-**Important Notes:**
-- **Ethernet cable must be plugged in:** The static IP is configured on `end0` (Ethernet), so Ethernet cable must be connected for the Pi to be reachable
-- **Static IP persists:** Once configured, the Pi will ALWAYS use this IP address whenever Ethernet is connected (even after reboots)
-- **IP addresses must match `main_config.yaml`**
-- **WiFi is disabled after installing dependencies**
-
-**Configure Your Computer:**
-- Connect your laptop/computer to the same WiFi network
-- This allows you to SSH and git clone the repo on the Pi
-
-**Production (OVRO) - IMPORTANT:**
-
-Before deploying to OVRO, coordinate with network administrators:
-
-1. **Determine IP Subnet:** Ask what subnet to use (provided by OVRO network admins)
-
-2. **Get Pi MAC Addresses:**
-   ```bash
-   # On each Pi (use 'end0' for RPi 5, 'eth0' for older models):
-   ip link show end0 | grep ether
-   # Example output: link/ether dc:a6:32:ab:cd:ef
-   ```
-
-3. **Choose Static IPs:** Pick IPs in the OVRO subnet (provided by network admins)
-
-4. **Update Pi Static IPs:**
-   ```bash
-   # Edit the boot script created earlier:
-   sudo nano /usr/local/bin/set_static_ip_nm.sh
-   
-   # Update with OVRO network settings (subnet provided by network admins):
-   INTERFACE="end0"            # Ethernet interface on RPi 5
-   IP_ADDRESS="X.X.X.X/24"     # REPLACE: OVRO subnet IP (change for OVRO subnet)
-   NETWORK="X.X.X.0/24"        # REPLACE: OVRO subnet (change for OVRO subnet)
-   GATEWAY="X.X.X.1"           # REPLACE: OVRO gateway (change for OVRO gateway)
-   
-   # Restart the service to apply:
-   sudo systemctl restart set-static-ip.service
-   
-   # Verify:
-   hostname -I
-   ```
-   
-   **Important:** The IP addresses you choose here must match what's in `main_config.yaml` on the main server, and must match what you request for DHCP reservations
-
-5. **Request DHCP Reservations:**
-   
-   Configure DHCP reservations to prevent IP conflicts:
-   
-   - Pi 1:
-     MAC Address: <pi1-mac-address>
-     Reserved IP: <pi1-chosen-ip>
-     Hostname: casm-pi1
-   
-   - Pi 2:
-     MAC Address: <pi2-mac-address>
-     Reserved IP: <pi2-chosen-ip>
-     Hostname: casm-pi2
-   
-   This ensures the DHCP server assigns the same IP as the static IP set on the Pi based on its MAC address.
-   ```
-
-**Why Both Static IP + DHCP Reservation?**
-- **Redundancy:** If DHCP fails, Pi keeps its IP
-- **No Conflicts:** DHCP won't assign these IPs to other devices
-- **Auto-Configuration:** Pis identify themselves via IP in `main_config.yaml`
+The search covers networks up to `/20` (4094 addresses). On a larger network, it covers the `/20` block around the main server's own address.
 
 #### Initial Setup (ONE TIME per Pi)
 
-**Workflow:** 
-1. Pi connects to WiFi and static IP is set
-2. Enable I2C interface (required for HAT communication)
-3. Clone repo and install dependencies (WiFi provides internet)
-4. Disable WiFi/Bluetooth hardware to prevent RFI
-5. Connect via Ethernet and run code
+The Pi needs internet for this. Connect it by Ethernet to a network with internet, or use WiFi and disable it at the end.
 
 ```bash
-# 1. Connect Pi to WiFi network and configure static IP
-#    See "Static IP Configuration" section above
-#    Pi 1: 192.168.1.2, Pi 2: 192.168.1.3
+# 1. SSH to the Pi (hostname casm1 or casm2)
+ssh casm@casm1.local
 
-# 2. Connect your computer to the same WiFi network
-#    This allows SSH and git clone access
+# 2. Enable I2C interface (REQUIRED for HAT communication)
+sudo raspi-config nonint do_i2c 0
 
-# 3. SSH to Pi (via WiFi static IP)
-ssh casm@192.168.1.2  # Pi 1 (or 192.168.1.3 for Pi 2)
-
-# 4. Enable I2C interface (REQUIRED for HAT communication)
-sudo raspi-config
-# Navigate to: Interface Options → I2C → Enable
-# Or use command line: sudo raspi-config nonint do_i2c 0
-# Exit raspi-config (no reboot needed yet)
-
-# 5. Clone repository (WiFi provides internet access)
+# 3. Clone repository
 git clone https://github.com/Coherent-All-Sky-Monitor/casm_analog_power_controller.git
 cd casm_analog_power_controller
 
-# 6. Create virtual environment
+# 4. Create virtual environment and install dependencies
 python3 -m venv casmpower
 source casmpower/bin/activate
-
-# 7. Install dependencies (via WiFi internet)
 pip3 install -r requirements.txt
+
+# 5. Get this Pi's Ethernet MAC address (after link/ether, under eth0 or end0).
+#    It must match mac_address for this Pi in main_config.yaml.
+ip link
+
+# 6. Create the service that starts the Pi server on boot
+sudo nano /etc/systemd/system/pi_server.service
+```
+
+Paste this and save:
+
+```ini
+[Unit]
+Description=CASM Pi Analog Power Controller Server (Flask API on Pi)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=casm
+Group=casm
+WorkingDirectory=/home/casm/casm_analog_power_controller
+ExecStart=/home/casm/casm_analog_power_controller/casmpower/bin/python run_pi_server.py
+Environment=PYTHONUNBUFFERED=1
+Restart=always
+RestartSec=3
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
+```
+
+```bash
+# 7. Enable the service
+sudo systemctl daemon-reload
+sudo systemctl enable pi_server.service
 
 # 8. Disable WiFi and Bluetooth (REQUIRED for RFI prevention)
 sudo nano /boot/firmware/config.txt
 # Add these lines at the end:
 #   dtoverlay=disable-wifi
 #   dtoverlay=disable-bt
-# Save and reboot: sudo reboot
+sudo reboot
 
-# 9. After reboot, Pi WiFi/Bluetooth are disabled
-#    Configure Ethernet static IP (if not already configured)
-#    SSH via Ethernet static IP and start server
-ssh casm@192.168.1.2  # Use static IP configured in main_config.yaml
-cd casm_analog_power_controller
-source casmpower/bin/activate  # If using casmpower
-python3 run_pi_server.py
+# 9. After reboot, SSH in over Ethernet and check the server
+curl -s localhost:5001/api/status
 ```
 
-**Summary:**
-1. Pi connects to WiFi/ethernet with static IP (ex: 192.168.1.2 or 192.168.1.3)
-2. Computer connects to same WiFi/ethernet for SSH access
-3. Enable I2C interface (required for HAT communication)
-4. Clone repo and install dependencies
-5. Disable WiFi/Bluetooth hardware to prevent RFI
-6. Connect via Ethernet and run code
+#### Moving a Pi Off the Old Static IP Setup
 
-**Pi Auto-Configuration:**
+Earlier versions set a static IP at boot. Remove that from any Pi that still has it, or it will ignore DHCP:
 
-The Pi automatically:
-- Detects its IP address
-- Finds its section in `main_config.yaml`
-- Loads hardware specs and switch mappings
-- Starts server on port 5001
+```bash
+sudo systemctl disable set-static-ip.service
+sudo rm /etc/systemd/system/set-static-ip.service /usr/local/bin/set_static_ip_nm.sh
+sudo sed -i 's/ set-static-ip.service//' /etc/systemd/system/pi_server.service
+sudo systemctl daemon-reload
+sudo reboot
+```
 
 ### Step 4: Start Main Server (Docker)
 
 **Prerequisites:**
+- A Linux computer on the same network as the Pis
 - Docker installed ([Install Docker](https://docs.docker.com/get-docker/))
 - Docker Compose installed (usually comes with Docker Desktop)
 
 ```bash
 # On main server
+git clone https://github.com/Coherent-All-Sky-Monitor/casm_analog_power_controller.git
 cd casm_analog_power_controller
 
-# Create data directory for database persistence
-mkdir -p data
-
 # Start main server with Docker Compose
-sudo docker compose up -d
+sudo docker compose up -d --build
 
 # Check logs
 docker compose logs -f
 
 # Check status
 curl http://localhost:5000/api/status
+```
+
+**On a Mac (for testing):** Docker on a Mac can't see the local network, so run the server directly. Turn off AirPlay Receiver first, since it uses port 5000.
+```bash
+pip3 install -r requirements.txt
+python3 run_main_server.py
 ```
 
 **Docker Commands:**
@@ -356,12 +238,12 @@ curl -X POST http://main-server:5000/api/relay/pi_1/0/1 \
   -d '{"state": 1}'
 
 # METHOD 3: Control by switch name via Pi directly
-curl -X POST http://192.168.1.100:5001/api/switch/CH1 \
+curl -X POST http://<pi-ip>:5001/api/switch/CH1 \
   -H "Content-Type: application/json" \
   -d '{"state": 1}'
 
 # METHOD 4: Control by relay number via Pi directly
-curl -X POST http://192.168.1.100:5001/api/relay/0/1 \
+curl -X POST http://<pi-ip>:5001/api/relay/0/1 \
   -H "Content-Type: application/json" \
   -d '{"state": 1}'
 
@@ -375,17 +257,17 @@ curl -X POST http://192.168.1.100:5001/api/relay/0/1 \
 
 **ALL configuration is done in `main_config.yaml`** - one file for the whole system.
 
-- Main server reads it to know where Pis are located (IPs/Ports)
-- Each Pi reads it and auto-detects its own section based on IP address
+- Main server reads it to know which Pis to look for (by MAC address) and what they control
+- Each Pi reads it and auto-detects its own section based on MAC address
 
 ### `main_config.yaml`
 
-**Edit based on hardware design and set static IPs:**
+**Edit based on hardware design and each Pi's MAC address:**
 
 ```yaml
 raspberry_pis:
   pi_1:
-    ip_address: "192.168.1.100"
+    mac_address: "88:a2:9e:1d:93:ac"
     port: 5001
     chassis: [1, 2]
     description: "Pi 1 - Chassis 1 & 2"
@@ -406,7 +288,7 @@ raspberry_pis:
       # ... CH2B through CH2K (relays 7-8 on HAT 1, then 1-8 on HAT 2)
   
   pi_2:
-    ip_address: "192.168.1.3"
+    mac_address: "d8:3a:dd:c0:94:0d"
     port: 5001
     chassis: [3, 4]
     description: "Pi 2 - Chassis 3 & 4"
@@ -433,16 +315,16 @@ request_timeout: 5
 
 **Each Pi automatically finds its configuration:**
 
-1. Pi boots up and detects its own static IP address (e.g., `192.168.1.100`)
+1. Pi boots up and reads its own MAC address (e.g., `88:a2:9e:1d:93:ac`)
 2. Pi loads `main_config.yaml` from the repo
-3. Pi searches for the entry with matching `ip_address`
+3. Pi searches for the entry with matching `mac_address`
 4. Pi extracts its configuration:
    - `pi_id` (e.g., `pi_1`)
    - `num_relay_hats`, `relays_per_hat`
    - `switch_mapping` (all switch-to-relay mappings)
 5. Pi is fully configured
 
-**Minimal Configuration on Pis** Set static IP and `git pull`.
+**Minimal Configuration on Pis:** `git pull`. There is no IP to set.
 
 **Important:** 
 - **All Configuration Happens Through Main** - `main_config.yaml`
@@ -496,7 +378,7 @@ sudo chmod +x /usr/local/bin/capc
 | **1** | `capc -n CH1A --on` | Switch name → Main Server |
 | **2** | `capc -s 1 -r 7 --on` | HAT/Relay → Main Server |
 | **3** | `capc -n CH1A --on -d` | Switch name → Pi Direct |
-| **4** | `capc -s 1 -r 7 --on -d` | HAT/Relay → Pi Direct |
+| **4** | `capc -s 1 -r 7 --on -d -p <pi-ip>` | HAT/Relay → Pi Direct |
 
 **Common Commands:**
 ```bash
@@ -507,16 +389,16 @@ capc -n CH2 --on -d             # Megapack 2 relay ON = power on (Pi direct)
 
 # Control by hardware location (HAT/relay)
 capc -s 1 -r 7 --on             # HAT 1, Relay 7 ON (via main server)
-capc -s 2 -r 3 --off -d         # HAT 2, Relay 3 OFF (Pi direct)
+capc -s 2 -r 3 --off -d -p <pi-ip>  # HAT 2, Relay 3 OFF (Pi direct)
 
 # Get information
 capc --status                   # Show system status
 capc --list                     # List all switches
-capc --list -d                  # List switches from Pi
+capc --list -d -p <pi-ip>       # List switches from Pi
 capc -n CH1A                    # Get status of CH1A
 
 # Direct Pi access (specify IP)
-capc -n CH1A --on -d -p 192.168.1.2
+capc -n CH1A --on -d -p <pi-ip>
 ```
 
 **How curl Commands Map to capc:**
@@ -529,11 +411,11 @@ capc -n CH1A --on
 curl -X POST http://localhost:5000/api/relay/1/7 -d '{"state": 1}'
 capc -s 1 -r 7 --on
 
-curl -X POST http://192.168.1.2:5001/api/switch/CH1A -d '{"state": 1}'
+curl -X POST http://<pi-ip>:5001/api/switch/CH1A -d '{"state": 1}'
 capc -n CH1A --on -d
 
-curl -X POST http://192.168.1.2:5001/api/relay/1/7 -d '{"state": 1}'
-capc -s 1 -r 7 --on -d
+curl -X POST http://<pi-ip>:5001/api/relay/1/7 -d '{"state": 1}'
+capc -s 1 -r 7 --on -d -p <pi-ip>
 ```
 
 **Why use `capc`?**
@@ -591,7 +473,7 @@ curl http://main-server:5000/api/switch/chassis/1
 
 **Direct Pi access (bypasses main server):**
 ```bash
-curl -X POST http://192.168.1.100:5001/api/switch/CH1 -d '{"state": 1}'
+curl -X POST http://<pi-ip>:5001/api/switch/CH1 -d '{"state": 1}'
 ```
 
 ---
@@ -632,13 +514,13 @@ curl -X POST http://192.168.1.100:5001/api/switch/CH1 -d '{"state": 1}'
 ```yaml
 raspberry_pis:
   pi_1:
-    ip_address: "192.168.1.100"
+    mac_address: "88:a2:9e:1d:93:ac"
     port: 5001
     chassis: [1, 2]
     description: "Pi 1 - Chassis 1 & 2"
   
   pi_2:
-    ip_address: "192.168.1.3"
+    mac_address: "d8:3a:dd:c0:94:0d"
     port: 5001
     chassis: [3, 4]
     description: "Pi 2 - Chassis 3 & 4"
@@ -683,7 +565,7 @@ switch_mapping:
 - **Modular** - Can test/debug one chassis pair at a time
 
 **Important Notes:**
-- Each Pi has **static IP** configured via boot script (no DHCP)
+- Each Pi gets its IP by **DHCP** and is identified by **MAC address**
 - **No internet/WiFi** during operation (RFI protection for radio telescope)
 - Switch mappings are **non-sequential** - relay 0 and 7 might control chassis power!
 
@@ -691,13 +573,13 @@ switch_mapping:
 
 ## Auto-Configuration System
 
-The system automatically detects which Pi's configuration to use based on the Pi's IP address in `main_config.yaml`.
+The system automatically detects which Pi's configuration to use based on the Pi's MAC address in `main_config.yaml`.
 
 ### How It Works:
 
-1. **Each Pi has a unique static IP** (configured in `/etc/dhcpcd.conf`)
+1. **Each Pi has a unique MAC address** (built into its Ethernet port)
 2. **All Pis have the same repo** with `main_config.yaml`
-3. **Pi auto-detects its IP** and finds its entry in `main_config.yaml`
+3. **Pi reads its own MAC** and finds its entry in `main_config.yaml`
 4. **Single source of truth** - All configs centralized in one file
 
 ### Config File:
@@ -712,11 +594,11 @@ The `main_config.yaml` file contains entries for all Pis:
 ```yaml
 raspberry_pis:
   pi_1:
-    ip_address: "192.168.1.2"
+    mac_address: "88:a2:9e:1d:93:ac"
     chassis: [1, 2]
     switch_mapping: {...}
   pi_2:
-    ip_address: "192.168.1.3"
+    mac_address: "d8:3a:dd:c0:94:0d"
     chassis: [3, 4]
     switch_mapping: {...}
 ```
@@ -725,21 +607,21 @@ raspberry_pis:
 
 **Each Pi automatically finds its configuration:**
 
-1. Pi boots up and detects its own static IP address (e.g., `192.168.1.2`)
+1. Pi boots up and reads its own MAC address (e.g., `88:a2:9e:1d:93:ac`)
 2. Pi loads `main_config.yaml` from the repo
-3. Pi searches for the entry with matching `ip_address`
+3. Pi searches for the entry with matching `mac_address`
 4. Pi extracts its configuration:
    - `pi_id` (e.g., `pi_1`)
    - `num_relay_hats`, `relays_per_hat`
    - `switch_mapping` (all switch-to-relay mappings)
 5. Pi is fully configured
 
-**Minimal Configuration on Pis** Set static IP and `git pull`.
+**Minimal Configuration on Pis:** `git pull`. There is no IP to set.
 
 ### Benefits:
 
 - **Single config file** - All Pis configured in `main_config.yaml`  
-- **Auto-detection** - Pi automatically finds its config by IP  
+- **Auto-detection** - Pi automatically finds its config by MAC address  
 - **Version control** - Centralized config in git  
 - **Easy updates** - Edit `main_config.yaml` and push, Pis auto-configure  
 - **No per-Pi files** - One config for all Pis
@@ -754,13 +636,13 @@ raspberry_pis:
 - **Flexible** - Any chassis distribution  
 - **Web + CLI** - Browser UI or curl commands  
 - **Pi Agnostic** - Same code on all Pis  
-- **Auto-Configuration** - Pis detect their role based on IP
+- **Auto-Configuration** - Pis detect their role based on MAC address
 
 ---
 
 ## Important Notes
 
-- **Use static IPs** for Pis
+- **Keep the Pis and main server on the same network**, with DHCP
 - **Username consistency**: Both Pis should use username `casm` (not default `pi`) for easier management
 - **Check status** before experiments
 - **HAT numbers are local** on each Pi (always start at 0)
@@ -798,7 +680,7 @@ Docker Container (casm_main_server)
     ├── main_server/ code
     └── main_config.yaml (mounted from host)
     ↓
-Pis via Ethernet (192.168.1.2, 192.168.1.3)
+Pis via Ethernet (found by MAC address)
 ```
 
 **Data Persistence:**
@@ -841,7 +723,7 @@ casm_analog_power_controller/
 ├── docker-compose.yml     # Docker orchestration
 ├── .dockerignore          # Docker build exclusions
 ├── hardware/              # Pi server code (runs natively on Pis)
-├── main_server/           # Main coordinator code (runs in Docker)
+├── main_server/           # Main coordinator code (runs in Docker); discovery.py finds the Pis
 ├── simulation/            # Simulator of relay switch
 ├── run_pi_server.py       # Start Pi server (on Pis)
 ├── run_main_server.py     # Start main server (in Docker container)

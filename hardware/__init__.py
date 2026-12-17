@@ -7,35 +7,18 @@ from pathlib import Path
 # Configuration for RPi with HATs with 8 relays per HAT.
 
 # Load configuration from YAML file
-def get_ip_address():
-    """Get this Pi's IP address"""
-    import socket
-    import subprocess
-    try:
-        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        s.connect(("8.8.8.8", 80))
-        ip = s.getsockname()[0]
-        s.close()
-        return ip
-    except Exception:
-        try:
-            result = subprocess.run(['hostname', '-I'], 
-                                    capture_output=True, 
-                                    text=True, 
-                                    check=True)
-            ips = result.stdout.strip().split()
-            for ip in ips:
-                if not ip.startswith('127.') and ':' not in ip:
-                    return ip
-        except Exception:
-            pass
-    return None
+def get_mac_addresses():
+    """Get the MAC address of every network interface on this Pi, as {interface: mac}"""
+    macs = {}
+    for address_file in Path('/sys/class/net').glob('*/address'):
+        macs[address_file.parent.name] = address_file.read_text().strip().lower()
+    return macs
 
 def load_config():
     """
     Load configuration from main_config.yaml and auto detect this Pi's section.
     
-    This Pi identifies itself by IP address, finds its entry in main_config.yaml,
+    This Pi identifies itself by MAC address, finds its entry in main_config.yaml,
     and extracts its specific configuration (hardware specs, switch mappings, etc.)
     
     Returns:
@@ -45,13 +28,13 @@ def load_config():
             - relays_per_hat: int
             - switch_mapping: dict
             - chassis: list
-            - ip_address: str
+            - mac_address: str
             - port: int
     
     Raises:
         FileNotFoundError: If main_config.yaml doesn't exist
         ValueError: If required fields are missing
-        RuntimeError: If Pi's IP not found in config
+        RuntimeError: If Pi's MAC address not found in config
     """
     repo_root = Path(__file__).parent.parent
     main_config_path = repo_root / 'main_config.yaml'
@@ -76,37 +59,27 @@ def load_config():
             f"Check that the file is valid YAML format."
         )
     
-    # Get this Pi's IP address
-    my_ip = get_ip_address()
-    if not my_ip:
-        raise RuntimeError(
-            "\nERROR: Could not detect this Pi's IP address\n\n"
-            "Make sure the Pi has a network connection.\n"
-            "You can manually check with: hostname -I"
-        )
-    
-    print(f"Detected this Pi's IP address: {my_ip}")
-    
-    # Find this Pi's configuration by matching IP address
+    # Find this Pi's configuration by matching MAC address. Checking every
+    # interface means it doesn't matter if Ethernet is called eth0 or end0.
+    my_macs = get_mac_addresses()
     raspberry_pis = main_config.get('raspberry_pis', {})
     my_config = None
     my_pi_id = None
     
     for pi_id, pi_config in raspberry_pis.items():
-        if pi_config.get('ip_address') == my_ip:
+        if str(pi_config.get('mac_address', '')).lower() in my_macs.values():
             my_config = pi_config.copy()
             my_pi_id = pi_id
             break
     
     if not my_config:
-        # Show available IPs to help with debugging
-        available_ips = [cfg.get('ip_address') for cfg in raspberry_pis.values()]
+        configured_macs = {pi_id: cfg.get('mac_address') for pi_id, cfg in raspberry_pis.items()}
         raise RuntimeError(
-            f"\nERROR: This Pi's IP ({my_ip}) not found in main_config.yaml\n\n"
-            f"Available Pi IPs in config: {available_ips}\n\n"
-            f"Either:\n"
-            f"  1. Update main_config.yaml to include this Pi's IP\n"
-            f"  2. Set this Pi's static IP to match one in main_config.yaml\n\n"
+            f"\nERROR: This Pi's MAC address is not in main_config.yaml\n\n"
+            f"This Pi's MAC addresses: {my_macs}\n"
+            f"MAC addresses in config: {configured_macs}\n\n"
+            f"Set mac_address in main_config.yaml to this Pi's Ethernet MAC address\n"
+            f"(eth0 or end0 above), on this Pi and on the main server.\n\n"
             f"See README.md for setup instructions."
         )
     
@@ -139,6 +112,7 @@ CONFIG = load_config()
 NUM_HATS = CONFIG['num_relay_hats']
 RELAYS_PER_HAT = CONFIG['relays_per_hat']
 PI_ID = CONFIG['pi_id']
+MAC_ADDRESS = CONFIG['mac_address'].lower()
 
 
 
@@ -284,7 +258,7 @@ class SwitchMapper:
 
 
 # Global switch mapper instance - loads mappings from main_config.yaml
-# Pi auto-detects its section based on IP address
+# Pi auto-detects its section based on MAC address
 switch_mapper = SwitchMapper(switch_mapping_config=CONFIG.get('switch_mapping', {}))
 
 
@@ -310,6 +284,7 @@ def create_app():
         return jsonify({
             'status': 'online',
             'pi_id': PI_ID,
+            'mac_address': MAC_ADDRESS,  # the main server finds this Pi by MAC
             'num_relay_hats': NUM_HATS,
             'relays_per_hat': RELAYS_PER_HAT,
             'total_switches': switch_count,
@@ -320,13 +295,18 @@ def create_app():
     def control_relay_direct():
         """
         Control a relay directly with complete instructions from main server.
-        Main server sends: {switch_name, hat, relay, state}
+        Main server sends: {pi_id, switch_name, hat, relay, state}
         Relay numbers are 1-based (1-8).
         This endpoint bypasses switch name lookup entirely.
         """
         data = request.get_json()
         if data is None:
             return jsonify({'error': 'Missing JSON data'}), 400
+        
+        # IPs can change, so refuse a command that was meant for another Pi
+        target_pi = data.get('pi_id')
+        if target_pi is not None and target_pi != PI_ID:
+            return jsonify({'error': f'Command is for {target_pi}, but this is {PI_ID}'}), 409
         
         # Extract parameters
         switch_name = data.get('switch_name')

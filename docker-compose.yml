@@ -4,8 +4,10 @@ services:
       context: .
       dockerfile: Dockerfile
     container_name: casm_main_server
-    ports:
-      - "5000:5000"
+    # Use the host's own network, so the server can search it for the Pis.
+    # Linux only: on a Mac, run python3 run_main_server.py instead.
+    # The page is on port 5000 of the host.
+    network_mode: host
     volumes:
       # Mount config file as read-only
       - ./main_config.yaml:/app/main_config.yaml:ro
@@ -21,10 +23,3 @@ services:
       timeout: 10s
       retries: 3
       start_period: 10s
-    networks:
-      - casm_network
-
-networks:
-  casm_network:
-    driver: bridge
-

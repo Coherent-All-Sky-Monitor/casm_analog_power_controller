@@ -430,7 +430,7 @@
 
         function chassisSubtitle(num) {
             const pi = Object.values(piStatus).find(p => (p.chassis || []).includes(num));
-            return `<div class="chassis-pi">Controlled by: ${pi ? `Raspberry Pi at ${pi.ip_address}` : 'Unknown'}</div>`;
+            return `<div class="chassis-pi">Controlled by: ${pi?.ip_address ? `Raspberry Pi at ${pi.ip_address}` : 'Raspberry Pi not found'}</div>`;
         }
 
         function updateHeader() {

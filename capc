@@ -12,8 +12,8 @@ Supports 4 control modes:
 The curl commands this replaces:
   1. curl -X POST http://localhost:5000/api/switch/CH1A -d '{"state": 1}'
   2. curl -X POST http://localhost:5000/api/relay/1/7 -d '{"state": 1}'
-  3. curl -X POST http://192.168.1.2:5001/api/switch/CH1A -d '{"state": 1}'
-  4. curl -X POST http://192.168.1.2:5001/api/relay/1/7 -d '{"state": 1}'
+  3. curl -X POST http://<pi-ip>:5001/api/switch/CH1A -d '{"state": 1}'
+  4. curl -X POST http://<pi-ip>:5001/api/relay/1/7 -d '{"state": 1}'
 """
 
 import argparse
@@ -27,13 +27,6 @@ MAIN_SERVER_HOST = "localhost"
 MAIN_SERVER_PORT = 5000
 PI_SERVER_PORT = 5001
 
-# Default Pi IPs (fallback only - normally fetched from main server API)
-# These should match main_config.yaml but are only used if main server is unreachable
-PI_IPS = {
-    "pi_1": "192.168.120.192",
-    "pi_2": "192.168.120.193"
-}
-
 
 def get_main_server_url() -> str:
     """Get the main server base URL."""
@@ -45,44 +38,41 @@ def get_pi_server_url(pi_ip: str) -> str:
     return f"http://{pi_ip}:{PI_SERVER_PORT}"
 
 
-def fetch_pi_ips() -> dict:
-    """Fetch Pi IP addresses from main server."""
+def fetch_pis() -> dict:
+    """Fetch the Pis the main server has found, as {pi_id: info}. Exits if it can't be reached."""
     try:
-        response = requests.get(f"{get_main_server_url()}/api/status", timeout=2)
-        if response.ok:
-            data = response.json()
-            pis = {}
-            for pi_id, pi_data in data.get("raspberry_pis", {}).items():
-                if "ip_address" in pi_data:
-                    pis[pi_id] = pi_data["ip_address"]
-            return pis if pis else PI_IPS
+        response = requests.get(f"{get_main_server_url()}/api/status", timeout=5)
+        response.raise_for_status()
+        return response.json()["raspberry_pis"]
     except Exception as e:
-        print(f"Warning: Could not fetch Pi IPs from main server: {e}", file=sys.stderr)
-    return PI_IPS
+        print(f"✗ Error: Could not get Pi IPs from the main server: {e}", file=sys.stderr)
+        print("  To contact a Pi without the main server, give its IP with -p", file=sys.stderr)
+        sys.exit(1)
 
 
-def determine_pi_for_switch(switch_name: str) -> Optional[str]:
-    """
-    Determine which Pi controls a given switch.
-    Returns Pi IP address.
-    """
-    try:
-        response = requests.get(f"{get_main_server_url()}/api/status", timeout=2)
-        if response.ok:
-            data = response.json()
-            # Extract chassis number from switch name (e.g., CH1A -> 1, CH2 -> 2)
-            chassis_match = switch_name.upper().replace("CH", "").lstrip("0123456789")
-            chassis_num = int(switch_name.upper().replace("CH", "")[0])
-            
-            for pi_id, pi_data in data.get("raspberry_pis", {}).items():
-                if chassis_num in pi_data.get("chassis", []):
-                    return pi_data.get("ip_address")
-    except Exception as e:
-        print(f"Warning: Could not determine Pi for switch: {e}", file=sys.stderr)
-    
-    # Fallback: assume first Pi
-    pis = fetch_pi_ips()
-    return list(pis.values())[0] if pis else "192.168.1.2"
+def require_pi_ip(pi_id: str, pi_data: dict) -> str:
+    """Return the Pi's current IP, or exit if the main server has not found it."""
+    if not pi_data.get("ip_address"):
+        print(f"✗ Error: The main server has not found {pi_id} on the network", file=sys.stderr)
+        sys.exit(1)
+    return pi_data["ip_address"]
+
+
+def determine_pi_for_switch(switch_name: str) -> str:
+    """Return the IP of the Pi that controls a switch, based on its chassis number."""
+    for pi_id, pi_data in fetch_pis().items():
+        if switch_name.upper()[2:3] in [str(chassis) for chassis in pi_data.get("chassis", [])]:
+            return require_pi_ip(pi_id, pi_data)
+    print(f"✗ Error: No Pi controls {switch_name}", file=sys.stderr)
+    sys.exit(1)
+
+
+def require_explicit_pi() -> None:
+    """Exit when a direct command doesn't say which Pi it is for."""
+    print("✗ Error: Both Pis have the same HAT and relay numbers, so give the Pi's IP with -p", file=sys.stderr)
+    for pi_id, pi_data in fetch_pis().items():
+        print(f"  {pi_id}: {pi_data.get('ip_address') or 'not found'} (chassis {pi_data.get('chassis')})", file=sys.stderr)
+    sys.exit(1)
 
 
 def control_by_switch_name(switch_name: str, state: int, direct: bool = False, pi_ip: Optional[str] = None) -> bool:
@@ -155,11 +145,7 @@ def control_by_hat_relay(hat_num: int, relay_num: int, state: int, direct: bool 
     if direct:
         # Mode 4: Contact Pi directly
         if not pi_ip:
-            # For direct mode, we need to know which Pi has this HAT
-            # For now, use the first Pi as default, but ideally should be specified
-            pis = fetch_pi_ips()
-            pi_ip = list(pis.values())[0] if pis else "192.168.1.2"
-            print(f"Auto-selected Pi @ {pi_ip} for HAT {hat_num}", file=sys.stderr)
+            require_explicit_pi()
         
         url = f"{get_pi_server_url(pi_ip)}/api/relay/{hat_num}/{relay_num}"
         server_name = f"Pi @ {pi_ip}"
@@ -229,8 +215,7 @@ def list_all_switches(direct: bool = False, pi_ip: Optional[str] = None) -> None
     """List all available switches."""
     if direct:
         if not pi_ip:
-            pis = fetch_pi_ips()
-            pi_ip = list(pis.values())[0] if pis else "192.168.1.2"
+            require_explicit_pi()
         url = f"{get_pi_server_url(pi_ip)}/api/switch/list"
         server_name = f"Pi @ {pi_ip}"
     else:
@@ -288,12 +273,12 @@ Examples:
   
   # Direct Pi control (add -d flag)
   capc -n CH1A --on -d       # Turn CH1A relay ON via Pi directly
-  capc -s 1 -r 7 --on -d     # Turn HAT 1 Relay 7 ON via Pi directly
-  capc -n CH1A -d -p 192.168.1.2  # Specify Pi IP
+  capc -s 1 -r 7 --on -d -p <pi-ip>   # Turn HAT 1 Relay 7 ON via Pi directly
+  capc -n CH1A -d -p <pi-ip>          # Specify Pi IP
   
   # List all switches
   capc --list                # List from main server
-  capc --list -d             # List from Pi
+  capc --list -d -p <pi-ip>  # List from Pi
   
   # Get system status
   capc --status              # Show Pi status from main server
@@ -306,10 +291,10 @@ The curl equivalents:
     → curl -X POST http://localhost:5000/api/relay/1/7 -d '{"state": 1}'
   
   capc -n CH1A --on -d
-    → curl -X POST http://192.168.1.2:5001/api/switch/CH1A -d '{"state": 1}'
+    → curl -X POST http://<pi-ip>:5001/api/switch/CH1A -d '{"state": 1}'
   
-  capc -s 1 -r 7 --on -d -p 192.168.1.2
-    → curl -X POST http://192.168.1.2:5001/api/relay/1/7 -d '{"state": 1}'
+  capc -s 1 -r 7 --on -d -p <pi-ip>
+    → curl -X POST http://<pi-ip>:5001/api/relay/1/7 -d '{"state": 1}'
 """
     )
     
@@ -346,7 +331,8 @@ The curl equivalents:
                 
                 for pi_id, pi_data in data.get("raspberry_pis", {}).items():
                     print(f"  {pi_id}:")
-                    print(f"     IP: {pi_data.get('ip_address')}")
+                    print(f"     IP: {pi_data.get('ip_address') or 'not found'}")
+                    print(f"     MAC: {pi_data.get('mac_address')}")
                     print(f"     Status: {pi_data.get('status')}")
                     print(f"     Chassis: {pi_data.get('chassis', [])}")
                     print()

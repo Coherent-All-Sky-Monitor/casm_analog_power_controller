@@ -21,12 +21,12 @@ if __name__ == '__main__':
     print()
     
     for pi_id, pi_data in RASPBERRY_PIS.items():
-        ip = pi_data.get('ip_address')
-        port = pi_data.get('port', 5001)
+        mac = pi_data.get('mac_address')
         chassis = pi_data.get('chassis', [])
-        print(f"   • {pi_id}: {ip}:{port} -> Chassis {chassis}")
+        print(f"   • {pi_id}: {mac} -> Chassis {chassis}")
     
     print()
+    print("Searching the network for each Pi by MAC address")
     print("This server routes requests to individual Pis")
     print("Status monitoring enabled")
     print("=" * 60)
@@ -35,6 +35,6 @@ if __name__ == '__main__':
     app.run(
         host='0.0.0.0',
         port=5000,
-        debug=True
+        debug=False  # debug mode starts a second copy, which would search the network twice
     )
 
